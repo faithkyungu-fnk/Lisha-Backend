@@ -1,6 +1,5 @@
 from dotenv import load_dotenv
 
-# Load environment variables before importing configuration.
 load_dotenv()
 
 from flask import Flask
@@ -8,12 +7,16 @@ from flask_cors import CORS
 
 from app.config import Config
 from app.extensions import db, migrate
+from app.models import Category, Product, ProductVariant
 
 
-def create_app():
+def create_app(test_config=None):
     app = Flask(__name__)
 
     app.config.from_object(Config)
+
+    if test_config:
+        app.config.update(test_config)
 
     if not app.config.get("SQLALCHEMY_DATABASE_URI"):
         raise RuntimeError(
