@@ -2,6 +2,7 @@ import pytest
 
 from app import create_app
 from app.extensions import db
+from app.models import Category, Product
 
 
 @pytest.fixture
@@ -24,3 +25,23 @@ def app():
 @pytest.fixture
 def client(app):
     return app.test_client()
+
+
+@pytest.fixture
+def sample_product(app):
+    category = Category(
+        name="Poultry Feed",
+        slug="poultry-feed",
+    )
+    db.session.add(category)
+    db.session.flush()
+
+    product = Product(
+        name="Layers Mash",
+        brand="Demo Brand",
+        category_id=category.id,
+    )
+    db.session.add(product)
+    db.session.commit()
+
+    return product
