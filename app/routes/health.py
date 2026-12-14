@@ -1,5 +1,6 @@
 from flask import Blueprint, jsonify
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions import db
 
@@ -24,7 +25,7 @@ def readiness():
             "database": "connected",
         }), 200
 
-    except Exception:
+    except SQLAlchemyError:
         db.session.rollback()
 
         return jsonify({

@@ -7,7 +7,9 @@ from flask_cors import CORS
 
 from app.config import Config
 from app.extensions import db, migrate
-from app.models import Category, Product, ProductVariant
+from app.models import Category as Category
+from app.models import Product as Product
+from app.models import ProductVariant as ProductVariant
 
 
 def create_app(test_config=None):

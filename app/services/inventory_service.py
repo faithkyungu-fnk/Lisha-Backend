@@ -3,8 +3,7 @@ from decimal import Decimal, InvalidOperation
 from sqlalchemy import select
 
 from app.extensions import db
-from app.models import InventoryBalance, StockMovement, ProductVariant
-
+from app.models import InventoryBalance, ProductVariant, StockMovement
 
 VALID_MOVEMENT_TYPES = {
     "RECEIPT",
@@ -95,7 +94,7 @@ def initialize_inventory_balance(variant_id, low_stock_threshold=0):
 
     balance = InventoryBalance(
         variant_id=variant_id,
-        quantity_on_hand=Decimal("0"),
+        quantity_on_hand=Decimal(0),
         low_stock_threshold=threshold,
     )
 

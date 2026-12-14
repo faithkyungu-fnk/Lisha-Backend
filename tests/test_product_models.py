@@ -36,7 +36,7 @@ def test_create_product_variant(app, sample_product):
     variant = ProductVariant(
         product_id=sample_product.id,
         sku="LSH-PF-001",
-        pack_size=Decimal("10"),
+        pack_size=Decimal(10),
         unit="kg",
         selling_price=Decimal("850.00"),
     )

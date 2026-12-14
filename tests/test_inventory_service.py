@@ -29,7 +29,7 @@ def inventory_variant(app, sample_product):
 
     initialize_inventory_balance(
         variant.id,
-        low_stock_threshold=Decimal("5"),
+        low_stock_threshold=Decimal(5),
     )
     db.session.commit()
 
@@ -49,7 +49,7 @@ def test_initialize_inventory_balance(app, sample_product):
 
     balance = initialize_inventory_balance(
         variant.id,
-        low_stock_threshold=Decimal("10"),
+        low_stock_threshold=Decimal(10),
     )
     db.session.commit()
 
@@ -71,7 +71,7 @@ def test_receipt_increases_stock(app, inventory_variant):
     balance, movement = record_stock_movement(
         inventory_variant.id,
         "RECEIPT",
-        Decimal("50"),
+        Decimal(50),
         "Initial supplier delivery",
     )
     db.session.commit()
@@ -85,7 +85,7 @@ def test_sale_decreases_stock(app, inventory_variant):
     record_stock_movement(
         inventory_variant.id,
         "RECEIPT",
-        Decimal("50"),
+        Decimal(50),
         "Supplier delivery",
     )
     db.session.commit()
@@ -93,7 +93,7 @@ def test_sale_decreases_stock(app, inventory_variant):
     balance, movement = record_stock_movement(
         inventory_variant.id,
         "SALE",
-        Decimal("-12"),
+        Decimal(-12),
         "Customer order",
     )
     db.session.commit()
@@ -107,7 +107,7 @@ def test_insufficient_stock_is_rejected(app, inventory_variant):
         record_stock_movement(
             inventory_variant.id,
             "SALE",
-            Decimal("-10"),
+            Decimal(-10),
             "Customer order",
         )
 
@@ -120,13 +120,13 @@ def test_insufficient_stock_is_rejected(app, inventory_variant):
 @pytest.mark.parametrize(
     "movement_type, quantity",
     [
-        ("RECEIPT", Decimal("-5")),
-        ("RETURN", Decimal("-5")),
-        ("SALE", Decimal("5")),
-        ("DAMAGE", Decimal("5")),
-        ("EXPIRY", Decimal("5")),
-        ("UNKNOWN", Decimal("5")),
-        ("SALE", Decimal("0")),
+        ("RECEIPT", Decimal(-5)),
+        ("RETURN", Decimal(-5)),
+        ("SALE", Decimal(5)),
+        ("DAMAGE", Decimal(5)),
+        ("EXPIRY", Decimal(5)),
+        ("UNKNOWN", Decimal(5)),
+        ("SALE", Decimal(0)),
     ],
 )
 def test_invalid_movements_are_rejected(
@@ -150,7 +150,7 @@ def test_adjustment_can_increase_stock(app, inventory_variant):
     balance, movement = record_stock_movement(
         inventory_variant.id,
         "ADJUSTMENT",
-        Decimal("8"),
+        Decimal(8),
         "Physical stock count correction",
     )
     db.session.commit()
@@ -164,7 +164,7 @@ def test_adjustment_cannot_make_stock_negative(app, inventory_variant):
         record_stock_movement(
             inventory_variant.id,
             "ADJUSTMENT",
-            Decimal("-5"),
+            Decimal(-5),
             "Stock correction",
         )
 
@@ -175,7 +175,7 @@ def test_movement_and_balance_rollback_together(app, inventory_variant):
     record_stock_movement(
         inventory_variant.id,
         "RECEIPT",
-        Decimal("20"),
+        Decimal(20),
         "Supplier delivery",
     )
 
@@ -215,8 +215,8 @@ def test_stock_movement_rejects_more_than_three_decimal_places(
 @pytest.mark.parametrize(
     "quantity",
     [
-        Decimal("1000000000"),
-        Decimal("-1000000000"),
+        Decimal(1000000000),
+        Decimal(-1000000000),
     ],
 )
 def test_stock_movement_rejects_values_exceeding_numeric_limit(
@@ -243,7 +243,7 @@ def test_stock_movement_rejects_reason_longer_than_255_characters(
         record_stock_movement(
             inventory_variant.id,
             "RECEIPT",
-            Decimal("10"),
+            Decimal(10),
             "A" * 256,
         )
 
@@ -259,7 +259,7 @@ def test_stock_movement_rejects_invalid_variant_ids(
         record_stock_movement(
             variant_id,
             "RECEIPT",
-            Decimal("10"),
+            Decimal(10),
             "Invalid variant ID",
         )
 
@@ -287,8 +287,8 @@ def test_initialize_inventory_rejects_inactive_variant(
 
 @pytest.mark.parametrize("threshold", [
     Decimal("1.2345"),
-    Decimal("-1"),
-    Decimal("1000000000"),
+    Decimal(-1),
+    Decimal(1000000000),
 ])
 def test_initialize_inventory_rejects_invalid_threshold(
     app,
