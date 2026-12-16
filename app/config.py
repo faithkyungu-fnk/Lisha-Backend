@@ -51,7 +51,7 @@ class Config:
     SESSION_COOKIE_NAME = "lisha_session"
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SECURE = _get_bool("SESSION_COOKIE_SECURE")
-    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SAMESITE = "None"
     SESSION_COOKIE_PATH = "/"
 
     # CSRF protection
