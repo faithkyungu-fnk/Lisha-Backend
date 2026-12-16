@@ -57,4 +57,5 @@ class Config:
     # CSRF protection
     WTF_CSRF_ENABLED = True
     WTF_CSRF_CHECK_DEFAULT = True
+    WTF_CSRF_SSL_STRICT = False
     WTF_CSRF_HEADERS = ("X-CSRFToken", "X-CSRF-Token")

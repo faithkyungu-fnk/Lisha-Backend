@@ -94,6 +94,37 @@ def test_registration_rejects_invalid_csrf_token(client):
     )
 
 
+def test_registration_accepts_valid_csrf_from_frontend_referrer(client):
+    backend_url = "https://lisha-backend.vercel.app"
+    frontend_origin = (
+        "https://lisha-frontend-f88mbag99-faith-f765.vercel.app"
+    )
+
+    csrf_response = client.get(
+        "/api/auth/csrf",
+        base_url=backend_url,
+    )
+    assert csrf_response.status_code == 200
+
+    token = csrf_response.get_json()["csrf_token"]
+
+    response = client.post(
+        "/api/auth/register",
+        base_url=backend_url,
+        json={
+            "full_name": "Cross Origin Customer",
+            "email": "cross-origin@example.com",
+            "password": PASSWORD,
+        },
+        headers={
+            "X-CSRFToken": token,
+            "Referer": f"{frontend_origin}/signup",
+        },
+    )
+
+    assert response.status_code == 201
+
+
 def test_registration_creates_customer(client, app):
     response = register_customer(client)
 
