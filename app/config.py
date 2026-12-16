@@ -1,16 +1,57 @@
 import os
+from datetime import timedelta
+
+
+def _get_bool(name, default=False):
+    value = os.getenv(name)
+
+    if value is None:
+        return default
+
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _get_origins():
+    raw_origins = os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:5173",
+    )
+
+    return [
+        origin.strip()
+        for origin in raw_origins.split(",")
+        if origin.strip()
+    ]
 
 
 class Config:
     SECRET_KEY = os.getenv("SECRET_KEY")
-
     SQLALCHEMY_DATABASE_URI = os.getenv("DATABASE_URL")
-
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
-    CORS_ORIGINS = os.getenv(
-        "CORS_ORIGINS",
-        "http://localhost:5173",
-    ).split(",")
+    DEBUG = _get_bool("FLASK_DEBUG")
 
-    DEBUG = os.getenv("FLASK_DEBUG", "0") == "1"
+    CORS_ORIGINS = _get_origins()
+
+    # Upstash Redis rate-limiting credentials.
+    UPSTASH_REDIS_REST_URL = os.getenv(
+        "LISHA_RATE_LIMIT_KV_REST_API_URL"
+    )
+    UPSTASH_REDIS_REST_TOKEN = os.getenv(
+        "LISHA_RATE_LIMIT_KV_REST_API_TOKEN"
+    )
+
+    # Server-side session configuration
+    SESSION_PERMANENT = True
+    PERMANENT_SESSION_LIFETIME = timedelta(hours=12)
+
+    SESSION_COOKIE_NAME = "lisha_session"
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SECURE = _get_bool("SESSION_COOKIE_SECURE")
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_PATH = "/"
+
+    # CSRF protection
+    WTF_CSRF_ENABLED = True
+    WTF_CSRF_CHECK_DEFAULT = True
+    WTF_CSRF_HEADERS = ("X-CSRFToken", "X-CSRF-Token")

@@ -78,6 +78,35 @@ def test_sku_is_case_insensitive_unique(app, sample_product):
     db.session.rollback()
 
 
+def test_sku_is_normalized_on_assignment(app, sample_product):
+    variant = ProductVariant(
+        product_id=sample_product.id,
+        sku="  lsh-pf-001  ",
+        pack_size=10,
+        unit="kg",
+        selling_price=850,
+    )
+
+    assert variant.sku == "LSH-PF-001"
+
+
+def test_sku_rejects_blank_value(app, sample_product):
+    variant = ProductVariant(
+        product_id=sample_product.id,
+        sku="   ",
+        pack_size=10,
+        unit="kg",
+        selling_price=850,
+    )
+
+    db.session.add(variant)
+
+    with pytest.raises(IntegrityError):
+        db.session.commit()
+
+    db.session.rollback()
+
+
 def test_product_cannot_have_duplicate_pack_variant(app, sample_product):
     first = ProductVariant(
         product_id=sample_product.id,
@@ -132,3 +161,6 @@ def test_variant_rejects_invalid_values(
         db.session.commit()
 
     db.session.rollback()
+
+
+pytestmark = pytest.mark.usefixtures("app_context")

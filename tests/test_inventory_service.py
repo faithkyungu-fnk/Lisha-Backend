@@ -312,3 +312,5 @@ def test_initialize_inventory_rejects_invalid_threshold(
         )
 
     db.session.rollback()
+
+pytestmark = pytest.mark.usefixtures("app_context")

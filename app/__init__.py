@@ -2,19 +2,21 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from flask import Flask
+from flask import Flask, jsonify
 from flask_cors import CORS
+from flask_wtf.csrf import CSRFError
 
 from app.config import Config
-from app.extensions import db, migrate
+from app.extensions import csrf, db, migrate
 from app.models import Category as Category
 from app.models import Product as Product
 from app.models import ProductVariant as ProductVariant
+from app.services.rate_limiter import create_rate_limiter
+from app.session_interface import ReusableSqlAlchemySessionInterface
 
 
 def create_app(test_config=None):
     app = Flask(__name__)
-
     app.config.from_object(Config)
 
     if test_config:
@@ -32,19 +34,63 @@ def create_app(test_config=None):
 
     db.init_app(app)
     migrate.init_app(app, db)
+    csrf.init_app(app)
+
+    @app.errorhandler(CSRFError)
+    def handle_csrf_error(error):
+        return jsonify({
+            "error": "CSRF token validation failed."
+        }), 400
+
+    app.extensions["rate_limiter"] = (
+        app.config.get("RATE_LIMITER")
+        or create_rate_limiter(app)
+    )
+
+    app.session_interface = ReusableSqlAlchemySessionInterface(
+        app=app,
+        client=db,
+        key_prefix=app.config.get("SESSION_KEY_PREFIX", "session:"),
+        use_signer=False,
+        permanent=app.config["SESSION_PERMANENT"],
+        sid_length=app.config.get("SESSION_ID_LENGTH", 32),
+        serialization_format=app.config.get(
+            "SESSION_SERIALIZATION_FORMAT",
+            "msgpack",
+        ),
+        cleanup_n_requests=app.config.get(
+            "SESSION_CLEANUP_N_REQUESTS",
+        ),
+    )
 
     CORS(
         app,
         resources={
             r"/api/*": {
-                "origins": app.config["CORS_ORIGINS"]
+                "origins": app.config["CORS_ORIGINS"],
+                "allow_headers": [
+                    "Content-Type",
+                    "X-CSRFToken",
+                    "X-CSRF-Token",
+                ],
+                "methods": [
+                    "GET",
+                    "POST",
+                    "PUT",
+                    "PATCH",
+                    "DELETE",
+                    "OPTIONS",
+                ],
             }
         },
+        supports_credentials=True,
     )
 
+    from app.routes.auth import auth_bp
     from app.routes.health import health_bp
     from app.routes.products import products_bp
 
+    app.register_blueprint(auth_bp)
     app.register_blueprint(health_bp)
     app.register_blueprint(products_bp)
 

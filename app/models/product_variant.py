@@ -1,6 +1,36 @@
 from datetime import UTC, datetime
 
+from sqlalchemy import String
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.orm import validates
+from sqlalchemy.sql.functions import FunctionElement
+
 from app.extensions import db
+
+
+class TrimBoth(FunctionElement):
+    """Portable SQL expression for trimming both sides of a string."""
+
+    type = String()
+    inherit_cache = True
+
+
+@compiles(TrimBoth)
+def compile_trim_both(element, compiler, **kwargs):
+    expression = compiler.process(
+        next(iter(element.clauses)),
+        **kwargs,
+    )
+    return f"trim({expression})"
+
+
+@compiles(TrimBoth, "postgresql")
+def compile_trim_both_postgresql(element, compiler, **kwargs):
+    expression = compiler.process(
+        next(iter(element.clauses)),
+        **kwargs,
+    )
+    return f"TRIM(BOTH FROM {expression})"
 
 
 class ProductVariant(db.Model):
@@ -15,10 +45,8 @@ class ProductVariant(db.Model):
         index=True,
     )
 
-    # SKU identifies one sellable variant.
     sku = db.Column(db.String(50), nullable=False)
 
-    # Structured packaging information.
     pack_size = db.Column(db.Numeric(10, 3), nullable=False)
     unit = db.Column(db.String(20), nullable=False)
 
@@ -32,6 +60,7 @@ class ProductVariant(db.Model):
         nullable=False,
         default=lambda: datetime.now(UTC),
     )
+
     updated_at = db.Column(
         db.DateTime(timezone=True),
         nullable=False,
@@ -50,7 +79,7 @@ class ProductVariant(db.Model):
         ),
         db.Index(
             "uq_product_variants_sku_normalized",
-            db.func.lower(db.func.trim(sku)),
+            db.func.lower(TrimBoth(sku)),
             unique=True,
         ),
         db.CheckConstraint(
@@ -70,6 +99,13 @@ class ProductVariant(db.Model):
             name="ck_variant_unit_not_empty",
         ),
     )
+
+    @validates("sku")
+    def normalize_sku(self, key, value):
+        if not isinstance(value, str):
+            raise TypeError("SKU must be text.")
+
+        return value.strip().upper()
 
     def __repr__(self):
         return f"<ProductVariant {self.sku}>"

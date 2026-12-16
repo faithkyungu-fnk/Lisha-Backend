@@ -272,3 +272,5 @@ def test_product_list_rejects_category_longer_than_120_characters(client):
     assert response.get_json()["error"] == (
         "Category cannot exceed 120 characters."
     )
+
+pytestmark = pytest.mark.usefixtures("app_context")

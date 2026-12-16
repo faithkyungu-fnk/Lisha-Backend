@@ -1,3 +1,6 @@
+import time
+from types import SimpleNamespace
+
 import pytest
 
 from app import create_app
@@ -5,21 +8,66 @@ from app.extensions import db
 from app.models import Category, Product
 
 
+class FakeRateLimiter:
+    """Deterministic rate limiter for tests; never contacts Redis."""
+
+    def __init__(self):
+        self.login = object()
+        self.registration = object()
+        self.calls = []
+        self.result = None
+        self.error = None
+
+    def check(self, policy, identifier):
+        self.calls.append({
+            "policy": policy,
+            "identifier": identifier,
+        })
+
+        if self.error is not None:
+            raise self.error
+
+        if self.result is not None:
+            return self.result
+
+        return SimpleNamespace(
+            allowed=True,
+            limit=5,
+            remaining=4,
+            reset=time.time() + 60,
+        )
+
+
 @pytest.fixture
-def app():
+def rate_limiter():
+    return FakeRateLimiter()
+
+
+@pytest.fixture
+def app(rate_limiter):
     app = create_app({
         "TESTING": True,
         "SECRET_KEY": "test-secret-key",
         "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
         "SQLALCHEMY_TRACK_MODIFICATIONS": False,
         "CORS_ORIGINS": ["http://localhost:5173"],
+        "RATE_LIMITER": rate_limiter,
     })
 
     with app.app_context():
         db.create_all()
-        yield app
+
+    yield app
+
+    with app.app_context():
         db.session.remove()
         db.drop_all()
+
+
+@pytest.fixture
+def app_context(app):
+    with app.app_context():
+        yield
 
 
 @pytest.fixture
@@ -28,7 +76,7 @@ def client(app):
 
 
 @pytest.fixture
-def sample_product(app):
+def sample_product(app_context):
     category = Category(
         name="Poultry Feed",
         slug="poultry-feed",
