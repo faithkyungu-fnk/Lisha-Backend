@@ -2,7 +2,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from flask import Flask, jsonify
+from flask import Flask, current_app, jsonify
 from flask_cors import CORS
 from flask_wtf.csrf import CSRFError
 
@@ -38,6 +38,10 @@ def create_app(test_config=None):
 
     @app.errorhandler(CSRFError)
     def handle_csrf_error(error):
+        current_app.logger.warning(
+            "CSRF validation failed: %s",
+            error.description,
+        )
         return jsonify({
             "error": "CSRF token validation failed."
         }), 400
