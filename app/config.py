@@ -33,12 +33,15 @@ class Config:
 
     CORS_ORIGINS = _get_origins()
 
-    # Upstash Redis rate-limiting credentials.
-    UPSTASH_REDIS_REST_URL = os.getenv(
-        "LISHA_RATE_LIMIT_KV_REST_API_URL"
+    # Support both Lisha-specific and Upstash integration variable names.
+    UPSTASH_REDIS_REST_URL = (
+        os.getenv("LISHA_RATE_LIMIT_KV_REST_API_URL")
+        or os.getenv("KV_REST_API_URL")
     )
-    UPSTASH_REDIS_REST_TOKEN = os.getenv(
-        "LISHA_RATE_LIMIT_KV_REST_API_TOKEN"
+
+    UPSTASH_REDIS_REST_TOKEN = (
+        os.getenv("LISHA_RATE_LIMIT_KV_REST_API_TOKEN")
+        or os.getenv("KV_REST_API_TOKEN")
     )
 
     # Server-side session configuration

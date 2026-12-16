@@ -1,3 +1,4 @@
+import os
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -192,14 +193,21 @@ PRODUCTS = [
 def verify_development_database(app):
     url = make_url(app.config["SQLALCHEMY_DATABASE_URI"])
 
+    is_local = url.host in {"localhost", "127.0.0.1", "::1"}
+    is_confirmed_neon = (
+        os.getenv("ALLOW_NEON_SEED") == "1"
+        and bool(url.host)
+        and url.host.endswith(".neon.tech")
+    )
+
     if (
         not url.drivername.startswith("postgresql")
-        or url.host not in {"localhost", "127.0.0.1", "::1"}
         or url.database != "lisha_db"
+        or not (is_local or is_confirmed_neon)
     ):
         raise RuntimeError(
-            "Refusing to seed: only the local PostgreSQL database "
-            "'lisha_db' is allowed."
+            "Refusing to seed: only local PostgreSQL or explicitly "
+            "confirmed Neon database 'lisha_db' is allowed."
         )
 
 
