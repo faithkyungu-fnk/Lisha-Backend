@@ -91,11 +91,13 @@ def create_app(test_config=None):
     )
 
     from app.routes.auth import auth_bp
+    from app.routes.checkout import checkout_bp
     from app.routes.health import health_bp
     from app.routes.products import products_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(health_bp)
     app.register_blueprint(products_bp)
+    app.register_blueprint(checkout_bp)
 
     return app

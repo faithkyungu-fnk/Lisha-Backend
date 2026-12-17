@@ -8,15 +8,20 @@ import pytest
 from dotenv import load_dotenv
 from sqlalchemy import delete, select, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.exc import IntegrityError
 
 from app import create_app
 from app.extensions import db
 from app.models import (
     Category,
     InventoryBalance,
+    Order,
+    OrderItem,
+    Payment,
     Product,
     ProductVariant,
     StockMovement,
+    User,
 )
 from app.services.inventory_service import (
     InventoryError,
@@ -70,6 +75,15 @@ def postgres_inventory():
                 f"Refusing to run against unexpected database: {database_name}"
             )
 
+        cashier = User(
+            full_name=f"Integration Cashier {suffix}",
+            email=f"cashier-{suffix}@example.test",
+            password_hash="integration-test-password-hash",
+            role="staff",
+        )
+        db.session.add(cashier)
+        db.session.flush()
+
         category = Category(
             name=f"Concurrency Test {suffix}",
             slug=f"concurrency-test-{suffix}",
@@ -105,14 +119,59 @@ def postgres_inventory():
             Decimal(10),
             "Concurrency test opening stock",
         )
+
+        orders = []
+
+        for index in range(2):
+            order = Order(
+                order_number=f"TEST-{suffix}-{index}",
+                channel="POS",
+                cashier_id=cashier.id,
+                status="PAID",
+                currency="KES",
+                subtotal=Decimal("700.00"),
+                idempotency_key=f"test-{suffix}-{index}",
+            )
+            db.session.add(order)
+            db.session.flush()
+
+            order.items.append(
+                OrderItem(
+                    product_id=product.id,
+                    variant_id=variant.id,
+                    product_name=product.name,
+                    sku=variant.sku,
+                    pack_size=Decimal("1.000"),
+                    unit=variant.unit,
+                    quantity=7,
+                    unit_price=Decimal("100.00"),
+                    line_total=Decimal("700.00"),
+                )
+            )
+
+            order.payments.append(
+                Payment(
+                    method="CASH",
+                    provider=None,
+                    status="SUCCESS",
+                    amount=Decimal("700.00"),
+                    amount_received=Decimal("700.00"),
+                    change_given=Decimal("0.00"),
+                )
+            )
+
+            orders.append(order)
+
         db.session.commit()
 
         variant_id = variant.id
         product_id = product.id
         category_id = category.id
+        cashier_id = cashier.id
+        order_ids = [order.id for order in orders]
 
     try:
-        yield app, variant_id
+        yield app, variant_id, order_ids
 
     finally:
         with app.app_context():
@@ -126,10 +185,24 @@ def postgres_inventory():
                     InventoryBalance.variant_id == variant_id
                 )
             )
+            db.session.execute(
+                delete(OrderItem).where(
+                    OrderItem.order_id.in_(order_ids)
+                )
+            )
+            db.session.execute(
+                delete(Payment).where(
+                    Payment.order_id.in_(order_ids)
+                )
+            )
+            db.session.execute(
+                delete(Order).where(Order.id.in_(order_ids))
+            )
 
             variant = db.session.get(ProductVariant, variant_id)
             product = db.session.get(Product, product_id)
             category = db.session.get(Category, category_id)
+            cashier = db.session.get(User, cashier_id)
 
             if variant is not None:
                 db.session.delete(variant)
@@ -140,15 +213,18 @@ def postgres_inventory():
             if category is not None:
                 db.session.delete(category)
 
+            if cashier is not None:
+                db.session.delete(cashier)
+
             db.session.commit()
             db.session.remove()
 
 
 def test_concurrent_sales_cannot_oversell(postgres_inventory):
-    app, variant_id = postgres_inventory
+    app, variant_id, order_ids = postgres_inventory
     barrier = Barrier(2)
 
-    def attempt_sale():
+    def attempt_sale(order_id):
         with app.app_context():
             try:
                 barrier.wait(timeout=10)
@@ -157,7 +233,8 @@ def test_concurrent_sales_cannot_oversell(postgres_inventory):
                     variant_id,
                     "SALE",
                     Decimal(-7),
-                    "Concurrent sale integration test",
+                    "Concurrent POS sale integration test",
+                    order_id=order_id,
                 )
                 db.session.commit()
                 return "committed"
@@ -172,8 +249,8 @@ def test_concurrent_sales_cannot_oversell(postgres_inventory):
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [
-            executor.submit(attempt_sale),
-            executor.submit(attempt_sale),
+            executor.submit(attempt_sale, order_id)
+            for order_id in order_ids
         ]
         results = [future.result(timeout=20) for future in futures]
 
@@ -197,3 +274,23 @@ def test_concurrent_sales_cannot_oversell(postgres_inventory):
         assert balance.quantity_on_hand == Decimal("3.000")
         assert len(sales) == 1
         assert sales[0].quantity_change == Decimal("-7.000")
+        assert sales[0].order_id in order_ids
+
+
+def test_database_rejects_sale_without_order(postgres_inventory):
+    app, variant_id, _ = postgres_inventory
+
+    with app.app_context():
+        invalid_sale = StockMovement(
+            variant_id=variant_id,
+            movement_type="SALE",
+            quantity_change=Decimal(-1),
+            reason="Must be rejected because order_id is missing",
+            order_id=None,
+        )
+        db.session.add(invalid_sale)
+
+        with pytest.raises(IntegrityError):
+            db.session.flush()
+
+        db.session.rollback()

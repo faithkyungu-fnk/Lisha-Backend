@@ -78,9 +78,21 @@ class StockMovement(db.Model):
         default=lambda: datetime.now(UTC),
     )
 
+    order_id = db.Column(
+        db.Integer,
+        db.ForeignKey("orders.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+
     variant = db.relationship("ProductVariant")
+    order = db.relationship("Order")
 
     __table_args__ = (
+        db.CheckConstraint(
+            "movement_type != 'SALE' OR order_id IS NOT NULL",
+            name="ck_stock_movement_sale_requires_order",
+        ),
         db.CheckConstraint(
             "movement_type IN "
             "('RECEIPT', 'SALE', 'RETURN', 'DAMAGE', 'EXPIRY', 'ADJUSTMENT')",

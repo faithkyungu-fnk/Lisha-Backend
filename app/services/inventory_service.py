@@ -1,9 +1,9 @@
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.extensions import db
-from app.models import InventoryBalance, ProductVariant, StockMovement
+from app.models import InventoryBalance, Order, OrderItem, ProductVariant, StockMovement
 
 VALID_MOVEMENT_TYPES = {
     "RECEIPT",
@@ -104,7 +104,7 @@ def initialize_inventory_balance(variant_id, low_stock_threshold=0):
     return balance
 
 
-def record_stock_movement(variant_id, movement_type, quantity, reason):
+def record_stock_movement(variant_id, movement_type, quantity, reason, order_id=None):
     """Apply a stock movement and record its audit entry.
 
     quantity is signed:
@@ -134,6 +134,64 @@ def record_stock_movement(variant_id, movement_type, quantity, reason):
 
     if movement_type in NEGATIVE_TYPES and quantity > 0:
         raise InventoryError("This movement requires a negative quantity.")
+
+    if movement_type == "SALE":
+        if (
+            isinstance(order_id, bool)
+            or not isinstance(order_id, int)
+            or order_id <= 0
+        ):
+            raise InventoryError("A sale requires a valid order ID.")
+
+        order = db.session.execute(
+            select(Order)
+            .where(Order.id == order_id)
+            .with_for_update()
+        ).scalar_one_or_none()
+
+        if order is None:
+            raise InventoryError("Order not found for stock sale.")
+
+        if order.status != "PAID":
+            raise InventoryError("Order is not eligible for a stock sale.")
+
+        if quantity != quantity.to_integral_value():
+            raise InventoryError(
+                "Sale quantity must be a whole number of packages."
+            )
+
+        ordered_quantity = db.session.execute(
+            select(func.coalesce(func.sum(OrderItem.quantity), 0)).where(
+                OrderItem.order_id == order_id,
+                OrderItem.variant_id == variant_id,
+            )
+        ).scalar_one()
+
+        if ordered_quantity == 0:
+            raise InventoryError(
+                "The order does not contain the variant being sold."
+            )
+
+        previous_sales = db.session.execute(
+            select(
+                func.coalesce(func.sum(StockMovement.quantity_change), 0)
+            ).where(
+                StockMovement.order_id == order_id,
+                StockMovement.variant_id == variant_id,
+                StockMovement.movement_type == "SALE",
+            )
+        ).scalar_one()
+
+        already_sold = -Decimal(str(previous_sales))
+        remaining_quantity = Decimal(ordered_quantity) - already_sold
+        requested_quantity = abs(quantity)
+
+        if requested_quantity > remaining_quantity:
+            raise InventoryError(
+                "Sale quantity exceeds the remaining ordered quantity."
+            )
+    elif order_id is not None:
+        raise InventoryError("Only sale movements may reference an order.")
 
     if not isinstance(reason, str) or not reason.strip():
         raise InventoryError("A reason is required.")
@@ -177,6 +235,7 @@ def record_stock_movement(variant_id, movement_type, quantity, reason):
         movement_type=movement_type,
         quantity_change=quantity,
         reason=reason,
+        order_id=order_id,
     )
 
     db.session.add(movement)

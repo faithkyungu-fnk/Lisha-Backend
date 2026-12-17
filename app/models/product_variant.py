@@ -72,6 +72,11 @@ class ProductVariant(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint(
+            "id",
+            "product_id",
+            name="uq_product_variant_id_product",
+        ),
+        db.UniqueConstraint(
             "product_id",
             "pack_size",
             "unit",

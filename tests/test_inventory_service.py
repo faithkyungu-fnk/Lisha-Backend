@@ -5,8 +5,11 @@ import pytest
 from app.extensions import db
 from app.models import (
     InventoryBalance,
+    Order,
+    OrderItem,
     ProductVariant,
     StockMovement,
+    User,
 )
 from app.services.inventory_service import (
     InventoryError,
@@ -34,6 +37,54 @@ def inventory_variant(app, sample_product):
     db.session.commit()
 
     return variant
+
+
+
+@pytest.fixture
+def paid_pos_order(app, inventory_variant):
+    def create_order(quantity, *, variant=None, status="PAID", suffix="1"):
+        cashier = User(
+            full_name="Test Cashier",
+            email=f"cashier-{suffix}@example.com",
+            password_hash="test-password-hash",
+            role="staff",
+        )
+        db.session.add(cashier)
+        db.session.flush()
+
+        unit_price = Decimal("850.00")
+        line_total = unit_price * quantity
+
+        order = Order(
+            order_number=f"POS-TEST-{suffix}",
+            channel="POS",
+            cashier_id=cashier.id,
+            status=status,
+            currency="KES",
+            subtotal=line_total,
+            idempotency_key=f"test-pos-{suffix}",
+        )
+        db.session.add(order)
+        db.session.flush()
+
+        item = OrderItem(
+            order_id=order.id,
+            product_id=(variant or inventory_variant).product_id,
+            variant_id=(variant or inventory_variant).id,
+            product_name="Layers Mash",
+            sku=(variant or inventory_variant).sku,
+            pack_size=Decimal("10.000"),
+            unit="kg",
+            quantity=quantity,
+            unit_price=unit_price,
+            line_total=line_total,
+        )
+        db.session.add(item)
+        db.session.flush()
+
+        return order
+
+    return create_order
 
 
 def test_initialize_inventory_balance(app, sample_product):
@@ -81,7 +132,7 @@ def test_receipt_increases_stock(app, inventory_variant):
     assert movement.movement_type == "RECEIPT"
 
 
-def test_sale_decreases_stock(app, inventory_variant):
+def test_sale_decreases_stock(app, inventory_variant, paid_pos_order):
     record_stock_movement(
         inventory_variant.id,
         "RECEIPT",
@@ -90,11 +141,14 @@ def test_sale_decreases_stock(app, inventory_variant):
     )
     db.session.commit()
 
+    order = paid_pos_order(12)
+
     balance, movement = record_stock_movement(
         inventory_variant.id,
         "SALE",
         Decimal(-12),
         "Customer order",
+        order_id=order.id,
     )
     db.session.commit()
 
@@ -102,13 +156,97 @@ def test_sale_decreases_stock(app, inventory_variant):
     assert movement.quantity_change == Decimal("-12.000")
 
 
-def test_insufficient_stock_is_rejected(app, inventory_variant):
+
+
+def test_sale_requires_order_id(app, inventory_variant):
+    with pytest.raises(InventoryError, match="valid order ID"):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            Decimal(-1),
+            "Customer order",
+        )
+
+    db.session.rollback()
+
+
+def test_sale_rejects_nonexistent_order(app, inventory_variant):
+    with pytest.raises(InventoryError, match="Order not found"):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            Decimal(-1),
+            "Customer order",
+            order_id=99999,
+        )
+
+    db.session.rollback()
+
+
+def test_sale_rejects_order_without_matching_variant(
+    app,
+    inventory_variant,
+    sample_product,
+    paid_pos_order,
+):
+    other_variant = ProductVariant(
+        product_id=sample_product.id,
+        sku="LSH-INV-OTHER",
+        pack_size=5,
+        unit="kg",
+        selling_price=400,
+    )
+    db.session.add(other_variant)
+    db.session.flush()
+
+    order = paid_pos_order(1, variant=other_variant)
+
+    with pytest.raises(InventoryError, match="does not contain the variant"):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            Decimal(-1),
+            "Customer order",
+            order_id=order.id,
+        )
+
+    db.session.rollback()
+
+
+@pytest.mark.parametrize("status", ["CANCELLED", "EXPIRED", "PAYMENT_FAILED"])
+def test_sale_rejects_ineligible_order_status(
+    app,
+    inventory_variant,
+    paid_pos_order,
+    status,
+):
+    order = paid_pos_order(1, status=status)
+
+    with pytest.raises(InventoryError, match="not eligible"):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            Decimal(-1),
+            "Customer order",
+            order_id=order.id,
+        )
+
+    db.session.rollback()
+
+def test_insufficient_stock_is_rejected(
+    app,
+    inventory_variant,
+    paid_pos_order,
+):
+    order = paid_pos_order(10)
+
     with pytest.raises(InventoryError, match="Insufficient stock"):
         record_stock_movement(
             inventory_variant.id,
             "SALE",
             Decimal(-10),
             "Customer order",
+            order_id=order.id,
         )
 
     db.session.rollback()
@@ -314,3 +452,135 @@ def test_initialize_inventory_rejects_invalid_threshold(
     db.session.rollback()
 
 pytestmark = pytest.mark.usefixtures("app_context")
+
+
+def test_sale_rejects_pending_payment_order(
+    app,
+    inventory_variant,
+    paid_pos_order,
+):
+    order = paid_pos_order(5, status="PENDING_PAYMENT")
+
+    with pytest.raises(InventoryError, match="not eligible"):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            Decimal(-1),
+            "Customer order",
+            order_id=order.id,
+        )
+
+    db.session.rollback()
+
+
+def test_sale_allows_multiple_partial_sales_up_to_ordered_quantity(
+    app,
+    inventory_variant,
+    paid_pos_order,
+):
+    record_stock_movement(
+        inventory_variant.id,
+        "RECEIPT",
+        Decimal(10),
+        "Supplier delivery",
+    )
+    db.session.commit()
+
+    order = paid_pos_order(5)
+
+    record_stock_movement(
+        inventory_variant.id,
+        "SALE",
+        Decimal(-2),
+        "Partial customer order",
+        order_id=order.id,
+    )
+    db.session.commit()
+
+    balance, second_movement = record_stock_movement(
+        inventory_variant.id,
+        "SALE",
+        Decimal(-3),
+        "Remaining customer order",
+        order_id=order.id,
+    )
+    db.session.commit()
+
+    assert balance.quantity_on_hand == Decimal("5.000")
+    assert second_movement.quantity_change == Decimal("-3.000")
+
+    sales = StockMovement.query.filter_by(
+        order_id=order.id,
+        variant_id=inventory_variant.id,
+        movement_type="SALE",
+    ).all()
+
+    total_sold = sum(
+        (movement.quantity_change for movement in sales),
+        Decimal(0),
+    )
+
+    assert total_sold == Decimal("-5.000")
+
+
+def test_sale_rejects_quantity_exceeding_remaining_order_quantity(
+    app,
+    inventory_variant,
+    paid_pos_order,
+):
+    record_stock_movement(
+        inventory_variant.id,
+        "RECEIPT",
+        Decimal(10),
+        "Supplier delivery",
+    )
+    db.session.commit()
+
+    order = paid_pos_order(5)
+
+    record_stock_movement(
+        inventory_variant.id,
+        "SALE",
+        Decimal(-3),
+        "Partial customer order",
+        order_id=order.id,
+    )
+    db.session.commit()
+
+    with pytest.raises(
+        InventoryError,
+        match="exceeds the remaining ordered quantity",
+    ):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            Decimal(-3),
+            "Excess customer order",
+            order_id=order.id,
+        )
+
+    db.session.rollback()
+
+
+@pytest.mark.parametrize(
+    "quantity",
+    [Decimal("-0.5"), Decimal("-1.25")],
+)
+def test_sale_rejects_fractional_package_quantity(
+    app,
+    inventory_variant,
+    paid_pos_order,
+    quantity,
+):
+    order = paid_pos_order(5)
+
+    with pytest.raises(InventoryError, match="whole number of packages"):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            quantity,
+            "Fractional package sale",
+            order_id=order.id,
+        )
+
+    db.session.rollback()
