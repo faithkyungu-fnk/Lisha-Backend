@@ -23,14 +23,10 @@ def create_app(test_config=None):
         app.config.update(test_config)
 
     if not app.config.get("SQLALCHEMY_DATABASE_URI"):
-        raise RuntimeError(
-            "DATABASE_URL is missing. Check your .env file."
-        )
+        raise RuntimeError("DATABASE_URL is missing. Check your .env file.")
 
     if not app.config.get("SECRET_KEY"):
-        raise RuntimeError(
-            "SECRET_KEY is missing. Check your .env file."
-        )
+        raise RuntimeError("SECRET_KEY is missing. Check your .env file.")
 
     db.init_app(app)
     migrate.init_app(app, db)
@@ -42,14 +38,11 @@ def create_app(test_config=None):
             "CSRF validation failed: %s",
             error.description,
         )
-        return jsonify({
-            "error": "CSRF token validation failed."
-        }), 400
+        return jsonify({"error": "CSRF token validation failed."}), 400
 
-    app.extensions["rate_limiter"] = (
-        app.config.get("RATE_LIMITER")
-        or create_rate_limiter(app)
-    )
+    app.extensions["rate_limiter"] = app.config.get(
+        "RATE_LIMITER"
+    ) or create_rate_limiter(app)
 
     app.session_interface = ReusableSqlAlchemySessionInterface(
         app=app,
@@ -76,6 +69,7 @@ def create_app(test_config=None):
                     "Content-Type",
                     "X-CSRFToken",
                     "X-CSRF-Token",
+                    "Idempotency-Key",
                 ],
                 "methods": [
                     "GET",
@@ -93,11 +87,13 @@ def create_app(test_config=None):
     from app.routes.auth import auth_bp
     from app.routes.checkout import checkout_bp
     from app.routes.health import health_bp
+    from app.routes.pos import pos_bp
     from app.routes.products import products_bp
 
     app.register_blueprint(auth_bp)
     app.register_blueprint(health_bp)
     app.register_blueprint(products_bp)
     app.register_blueprint(checkout_bp)
+    app.register_blueprint(pos_bp)
 
     return app

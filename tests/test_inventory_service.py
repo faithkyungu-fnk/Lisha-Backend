@@ -13,6 +13,7 @@ from app.models import (
 )
 from app.services.inventory_service import (
     InventoryError,
+    _record_sale_stock_movement,
     initialize_inventory_balance,
     record_stock_movement,
 )
@@ -37,7 +38,6 @@ def inventory_variant(app, sample_product):
     db.session.commit()
 
     return variant
-
 
 
 @pytest.fixture
@@ -143,9 +143,8 @@ def test_sale_decreases_stock(app, inventory_variant, paid_pos_order):
 
     order = paid_pos_order(12)
 
-    balance, movement = record_stock_movement(
+    balance, movement = _record_sale_stock_movement(
         inventory_variant.id,
-        "SALE",
         Decimal(-12),
         "Customer order",
         order_id=order.id,
@@ -156,13 +155,10 @@ def test_sale_decreases_stock(app, inventory_variant, paid_pos_order):
     assert movement.quantity_change == Decimal("-12.000")
 
 
-
-
 def test_sale_requires_order_id(app, inventory_variant):
     with pytest.raises(InventoryError, match="valid order ID"):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             Decimal(-1),
             "Customer order",
         )
@@ -172,9 +168,8 @@ def test_sale_requires_order_id(app, inventory_variant):
 
 def test_sale_rejects_nonexistent_order(app, inventory_variant):
     with pytest.raises(InventoryError, match="Order not found"):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             Decimal(-1),
             "Customer order",
             order_id=99999,
@@ -202,9 +197,8 @@ def test_sale_rejects_order_without_matching_variant(
     order = paid_pos_order(1, variant=other_variant)
 
     with pytest.raises(InventoryError, match="does not contain the variant"):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             Decimal(-1),
             "Customer order",
             order_id=order.id,
@@ -223,15 +217,15 @@ def test_sale_rejects_ineligible_order_status(
     order = paid_pos_order(1, status=status)
 
     with pytest.raises(InventoryError, match="not eligible"):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             Decimal(-1),
             "Customer order",
             order_id=order.id,
         )
 
     db.session.rollback()
+
 
 def test_insufficient_stock_is_rejected(
     app,
@@ -241,9 +235,8 @@ def test_insufficient_stock_is_rejected(
     order = paid_pos_order(10)
 
     with pytest.raises(InventoryError, match="Insufficient stock"):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             Decimal(-10),
             "Customer order",
             order_id=order.id,
@@ -320,12 +313,11 @@ def test_movement_and_balance_rollback_together(app, inventory_variant):
     db.session.rollback()
 
     balance = db.session.get(InventoryBalance, inventory_variant.id)
-    movements = StockMovement.query.filter_by(
-        variant_id=inventory_variant.id
-    ).all()
+    movements = StockMovement.query.filter_by(variant_id=inventory_variant.id).all()
 
     assert balance.quantity_on_hand == Decimal("0.000")
     assert movements == []
+
 
 @pytest.mark.parametrize(
     "quantity",
@@ -423,11 +415,14 @@ def test_initialize_inventory_rejects_inactive_variant(
     db.session.rollback()
 
 
-@pytest.mark.parametrize("threshold", [
-    Decimal("1.2345"),
-    Decimal(-1),
-    Decimal(1000000000),
-])
+@pytest.mark.parametrize(
+    "threshold",
+    [
+        Decimal("1.2345"),
+        Decimal(-1),
+        Decimal(1000000000),
+    ],
+)
 def test_initialize_inventory_rejects_invalid_threshold(
     app,
     sample_product,
@@ -451,6 +446,7 @@ def test_initialize_inventory_rejects_invalid_threshold(
 
     db.session.rollback()
 
+
 pytestmark = pytest.mark.usefixtures("app_context")
 
 
@@ -462,9 +458,8 @@ def test_sale_rejects_pending_payment_order(
     order = paid_pos_order(5, status="PENDING_PAYMENT")
 
     with pytest.raises(InventoryError, match="not eligible"):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             Decimal(-1),
             "Customer order",
             order_id=order.id,
@@ -473,54 +468,26 @@ def test_sale_rejects_pending_payment_order(
     db.session.rollback()
 
 
-def test_sale_allows_multiple_partial_sales_up_to_ordered_quantity(
+def test_public_inventory_service_rejects_order_sales(
     app,
     inventory_variant,
     paid_pos_order,
 ):
-    record_stock_movement(
-        inventory_variant.id,
-        "RECEIPT",
-        Decimal(10),
-        "Supplier delivery",
-    )
-    db.session.commit()
-
     order = paid_pos_order(5)
 
-    record_stock_movement(
-        inventory_variant.id,
-        "SALE",
-        Decimal(-2),
-        "Partial customer order",
-        order_id=order.id,
-    )
-    db.session.commit()
+    with pytest.raises(
+        InventoryError,
+        match="through order fulfillment",
+    ):
+        record_stock_movement(
+            inventory_variant.id,
+            "SALE",
+            Decimal(-2),
+            "Partial customer order",
+            order_id=order.id,
+        )
 
-    balance, second_movement = record_stock_movement(
-        inventory_variant.id,
-        "SALE",
-        Decimal(-3),
-        "Remaining customer order",
-        order_id=order.id,
-    )
-    db.session.commit()
-
-    assert balance.quantity_on_hand == Decimal("5.000")
-    assert second_movement.quantity_change == Decimal("-3.000")
-
-    sales = StockMovement.query.filter_by(
-        order_id=order.id,
-        variant_id=inventory_variant.id,
-        movement_type="SALE",
-    ).all()
-
-    total_sold = sum(
-        (movement.quantity_change for movement in sales),
-        Decimal(0),
-    )
-
-    assert total_sold == Decimal("-5.000")
+    db.session.rollback()
 
 
 def test_sale_rejects_quantity_exceeding_remaining_order_quantity(
@@ -538,9 +505,8 @@ def test_sale_rejects_quantity_exceeding_remaining_order_quantity(
 
     order = paid_pos_order(5)
 
-    record_stock_movement(
+    _record_sale_stock_movement(
         inventory_variant.id,
-        "SALE",
         Decimal(-3),
         "Partial customer order",
         order_id=order.id,
@@ -551,9 +517,8 @@ def test_sale_rejects_quantity_exceeding_remaining_order_quantity(
         InventoryError,
         match="exceeds the remaining ordered quantity",
     ):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             Decimal(-3),
             "Excess customer order",
             order_id=order.id,
@@ -575,9 +540,8 @@ def test_sale_rejects_fractional_package_quantity(
     order = paid_pos_order(5)
 
     with pytest.raises(InventoryError, match="whole number of packages"):
-        record_stock_movement(
+        _record_sale_stock_movement(
             inventory_variant.id,
-            "SALE",
             quantity,
             "Fractional package sale",
             order_id=order.id,

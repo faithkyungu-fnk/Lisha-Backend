@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from app.extensions import db
 from app.models import (
@@ -314,3 +315,37 @@ def test_checkout_rejects_expired_pending_order_replay(
     with app.app_context():
         assert db.session.query(Order).count() == 1
         assert db.session.query(StockReservation).count() == 1
+
+
+def test_checkout_reraises_unrelated_integrity_error(
+    client,
+    api_customer,
+    api_checkout_payload,
+    monkeypatch,
+):
+    authenticate(client, api_customer)
+
+    original_error = IntegrityError(
+        "INSERT INTO orders ...",
+        {},
+        Exception(
+            "UNIQUE constraint failed: orders.order_number"
+        ),
+    )
+
+    def raise_integrity_error(**kwargs):
+        raise original_error
+
+    monkeypatch.setattr(
+        "app.routes.checkout.create_pickup_order",
+        raise_integrity_error,
+    )
+
+    with pytest.raises(IntegrityError) as exc_info:
+        checkout_request(
+            client,
+            api_checkout_payload,
+            csrf_headers(client),
+        )
+
+    assert exc_info.value is original_error

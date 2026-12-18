@@ -115,9 +115,7 @@ def test_checkout_creates_order_and_reserves_stock(
     ).scalar_one()
 
     reservation = db.session.execute(
-        db.select(StockReservation).where(
-            StockReservation.order_id == order.id
-        )
+        db.select(StockReservation).where(StockReservation.order_id == order.id)
     ).scalar_one()
 
     assert balance.quantity_on_hand == Decimal("10.000")
@@ -224,9 +222,7 @@ def test_checkout_rejects_duplicate_variant_lines(
     checkout_customer,
     checkout_payload,
 ):
-    checkout_payload["items"].append(
-        checkout_payload["items"][0].copy()
-    )
+    checkout_payload["items"].append(checkout_payload["items"][0].copy())
 
     with pytest.raises(CheckoutError, match="only once"):
         make_checkout(checkout_customer, checkout_payload)
@@ -388,9 +384,7 @@ def test_expired_reservation_does_not_block_new_checkout(
     )
     db.session.commit()
 
-    reservation = db.session.query(StockReservation).filter_by(
-        order_id=first.id
-    ).one()
+    reservation = db.session.query(StockReservation).filter_by(order_id=first.id).one()
     reservation.expires_at = datetime.now(UTC) - timedelta(minutes=1)
     db.session.commit()
 
@@ -414,8 +408,14 @@ def test_expired_reservation_does_not_block_new_checkout(
 
     assert created is True
     assert second.id != first.id
-    assert reservation.status == "EXPIRED"
-    assert db.session.query(StockReservation).filter_by(
-        order_id=second.id,
-        status="RESERVED",
-    ).count() == 1
+    # Checkout must not mutate another order's reservation lifecycle.
+    assert reservation.status == "RESERVED"
+    assert (
+        db.session.query(StockReservation)
+        .filter_by(
+            order_id=second.id,
+            status="RESERVED",
+        )
+        .count()
+        == 1
+    )

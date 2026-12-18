@@ -21,7 +21,6 @@ NEGATIVE_TYPES = {"SALE", "DAMAGE", "EXPIRY"}
 MAX_INVENTORY_VALUE = Decimal("999999999.999")
 
 
-
 class InventoryError(Exception):
     """Base exception for inventory operations."""
 
@@ -51,9 +50,7 @@ def _to_decimal(value, field_name):
         raise InventoryError(f"{field_name} exceeds the maximum allowed value.")
 
     if result.normalize().as_tuple().exponent < -3:
-        raise InventoryError(
-            f"{field_name} cannot have more than 3 decimal places."
-        )
+        raise InventoryError(f"{field_name} cannot have more than 3 decimal places.")
 
     return result
 
@@ -71,9 +68,7 @@ def initialize_inventory_balance(variant_id, low_stock_threshold=0):
         raise InventoryError("Product variant not found.")
 
     if not variant.is_active:
-        raise InventoryError(
-            "Cannot initialize inventory for an inactive variant."
-        )
+        raise InventoryError("Cannot initialize inventory for an inactive variant.")
 
     threshold = _to_decimal(
         low_stock_threshold,
@@ -84,9 +79,7 @@ def initialize_inventory_balance(variant_id, low_stock_threshold=0):
         raise InventoryError("Low-stock threshold cannot be negative.")
 
     existing = db.session.execute(
-        select(InventoryBalance).where(
-            InventoryBalance.variant_id == variant_id
-        )
+        select(InventoryBalance).where(InventoryBalance.variant_id == variant_id)
     ).scalar_one_or_none()
 
     if existing is not None:
@@ -104,7 +97,7 @@ def initialize_inventory_balance(variant_id, low_stock_threshold=0):
     return balance
 
 
-def record_stock_movement(variant_id, movement_type, quantity, reason, order_id=None):
+def _record_stock_movement(variant_id, movement_type, quantity, reason, order_id=None):
     """Apply a stock movement and record its audit entry.
 
     quantity is signed:
@@ -136,17 +129,11 @@ def record_stock_movement(variant_id, movement_type, quantity, reason, order_id=
         raise InventoryError("This movement requires a negative quantity.")
 
     if movement_type == "SALE":
-        if (
-            isinstance(order_id, bool)
-            or not isinstance(order_id, int)
-            or order_id <= 0
-        ):
+        if isinstance(order_id, bool) or not isinstance(order_id, int) or order_id <= 0:
             raise InventoryError("A sale requires a valid order ID.")
 
         order = db.session.execute(
-            select(Order)
-            .where(Order.id == order_id)
-            .with_for_update()
+            select(Order).where(Order.id == order_id).with_for_update()
         ).scalar_one_or_none()
 
         if order is None:
@@ -156,9 +143,7 @@ def record_stock_movement(variant_id, movement_type, quantity, reason, order_id=
             raise InventoryError("Order is not eligible for a stock sale.")
 
         if quantity != quantity.to_integral_value():
-            raise InventoryError(
-                "Sale quantity must be a whole number of packages."
-            )
+            raise InventoryError("Sale quantity must be a whole number of packages.")
 
         ordered_quantity = db.session.execute(
             select(func.coalesce(func.sum(OrderItem.quantity), 0)).where(
@@ -168,14 +153,10 @@ def record_stock_movement(variant_id, movement_type, quantity, reason, order_id=
         ).scalar_one()
 
         if ordered_quantity == 0:
-            raise InventoryError(
-                "The order does not contain the variant being sold."
-            )
+            raise InventoryError("The order does not contain the variant being sold.")
 
         previous_sales = db.session.execute(
-            select(
-                func.coalesce(func.sum(StockMovement.quantity_change), 0)
-            ).where(
+            select(func.coalesce(func.sum(StockMovement.quantity_change), 0)).where(
                 StockMovement.order_id == order_id,
                 StockMovement.variant_id == variant_id,
                 StockMovement.movement_type == "SALE",
@@ -242,3 +223,33 @@ def record_stock_movement(variant_id, movement_type, quantity, reason, order_id=
     db.session.flush()
 
     return balance, movement
+
+
+def record_stock_movement(variant_id, movement_type, quantity, reason, order_id=None):
+    """Record a non-sale inventory movement.
+
+    Order sales must go through the atomic fulfillment workflow.
+    """
+    if isinstance(movement_type, str) and movement_type.strip().upper() == "SALE":
+        raise InventoryError(
+            "Sale movements must be recorded through order fulfillment."
+        )
+
+    return _record_stock_movement(
+        variant_id=variant_id,
+        movement_type=movement_type,
+        quantity=quantity,
+        reason=reason,
+        order_id=order_id,
+    )
+
+
+def _record_sale_stock_movement(variant_id, quantity, reason, order_id=None):
+    """Internal entry point for atomic order fulfillment."""
+    return _record_stock_movement(
+        variant_id=variant_id,
+        movement_type="SALE",
+        quantity=quantity,
+        reason=reason,
+        order_id=order_id,
+    )

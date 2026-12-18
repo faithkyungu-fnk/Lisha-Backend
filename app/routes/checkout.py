@@ -13,6 +13,22 @@ from app.utils.authorization import get_current_user, roles_required
 
 checkout_bp = Blueprint("checkout", __name__)
 
+CHECKOUT_IDEMPOTENCY_CONSTRAINT = "uq_order_online_idempotency"
+SQLITE_CHECKOUT_IDEMPOTENCY_ERROR = (
+    "UNIQUE constraint failed: orders.customer_id, orders.idempotency_key"
+)
+
+
+def _is_checkout_idempotency_conflict(error):
+    original_error = error.orig
+    diagnostic = getattr(original_error, "diag", None)
+    constraint_name = getattr(diagnostic, "constraint_name", None)
+
+    if constraint_name is not None:
+        return constraint_name == CHECKOUT_IDEMPOTENCY_CONSTRAINT
+
+    return SQLITE_CHECKOUT_IDEMPOTENCY_ERROR in str(original_error)
+
 
 def _serialize_datetime(value):
     if value.tzinfo is None:
@@ -136,8 +152,12 @@ def create_checkout():
         db.session.rollback()
         return jsonify({"error": str(error)}), error.status_code
 
-    except IntegrityError:
+    except IntegrityError as error:
         db.session.rollback()
+
+        if not _is_checkout_idempotency_conflict(error):
+            raise
+
         return jsonify({
             "error": (
                 "Checkout could not be completed because of a conflicting "

@@ -33,7 +33,6 @@ class Config:
 
     CORS_ORIGINS = _get_origins()
 
-    # Support both Lisha-specific and Upstash integration variable names.
     UPSTASH_REDIS_REST_URL = (
         os.getenv("LISHA_RATE_LIMIT_KV_REST_API_URL")
         or os.getenv("KV_REST_API_URL")
@@ -44,17 +43,23 @@ class Config:
         or os.getenv("KV_REST_API_TOKEN")
     )
 
-    # Server-side session configuration
+    RATE_LIMITER_BACKEND = os.getenv(
+        "RATE_LIMITER_BACKEND",
+        "upstash",
+    ).strip().lower()
+
     SESSION_PERMANENT = True
     PERMANENT_SESSION_LIFETIME = timedelta(hours=12)
 
     SESSION_COOKIE_NAME = "lisha_session"
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SECURE = _get_bool("SESSION_COOKIE_SECURE")
-    SESSION_COOKIE_SAMESITE = "None"
+    SESSION_COOKIE_SAMESITE = os.getenv(
+        "SESSION_COOKIE_SAMESITE",
+        "Lax",
+    )
     SESSION_COOKIE_PATH = "/"
 
-    # CSRF protection
     WTF_CSRF_ENABLED = True
     WTF_CSRF_CHECK_DEFAULT = True
     WTF_CSRF_SSL_STRICT = False

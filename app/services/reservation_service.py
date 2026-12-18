@@ -18,11 +18,16 @@ class ReservationError(Exception):
     """Raised when stock cannot be reserved for an order."""
 
 
-def reserve_order_stock(order_id, expires_at):
-    """Reserve available stock for every item in a pending order.
+def _as_utc(value):
+    """Interpret database-naive timestamps as UTC and normalize aware ones."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=UTC)
 
-    The caller owns the transaction and must commit or roll it back.
-    """
+    return value.astimezone(UTC)
+
+
+def _validate_reservation_arguments(order_id, expires_at):
+    """Validate and normalize reservation arguments."""
     if (
         isinstance(order_id, bool)
         or not isinstance(order_id, Integral)
@@ -36,29 +41,25 @@ def reserve_order_stock(order_id, expires_at):
     if expires_at.tzinfo is None or expires_at.utcoffset() is None:
         raise ReservationError("Reservation expiry must include a timezone.")
 
-    now = datetime.now(UTC)
     expires_at = expires_at.astimezone(UTC)
 
-    if expires_at <= now:
+    if expires_at <= datetime.now(UTC):
         raise ReservationError("Reservation expiry must be in the future.")
 
-    order = db.session.execute(
-        select(Order)
-        .where(Order.id == order_id)
-        .with_for_update()
-    ).scalar_one_or_none()
+    return expires_at
 
-    if order is None:
-        raise ReservationError("Order not found.")
 
-    if order.status != "PENDING_PAYMENT":
-        raise ReservationError("Only pending-payment orders can reserve stock.")
-
-    items = db.session.execute(
-        select(OrderItem)
-        .where(OrderItem.order_id == order_id)
-        .order_by(OrderItem.variant_id)
-    ).scalars().all()
+def _get_order_items(order_id):
+    """Load order items and aggregate requested quantities by variant."""
+    items = (
+        db.session.execute(
+            select(OrderItem)
+            .where(OrderItem.order_id == order_id)
+            .order_by(OrderItem.variant_id)
+        )
+        .scalars()
+        .all()
+    )
 
     if not items:
         raise ReservationError("Cannot reserve stock for an empty order.")
@@ -75,43 +76,73 @@ def reserve_order_stock(order_id, expires_at):
 
         requested[item.variant_id] += item.quantity
 
-    variant_ids = sorted(requested)
+    return requested
 
-    balances = db.session.execute(
-        select(InventoryBalance)
-        .where(InventoryBalance.variant_id.in_(variant_ids))
-        .order_by(InventoryBalance.variant_id)
-        .with_for_update()
-    ).scalars().all()
 
-    balances_by_variant = {
-        balance.variant_id: balance for balance in balances
-    }
+def _lock_and_validate_inventory(variant_ids):
+    """Lock inventory balances and verify that all variants remain active."""
+    balances = (
+        db.session.execute(
+            select(InventoryBalance)
+            .where(InventoryBalance.variant_id.in_(variant_ids))
+            .order_by(InventoryBalance.variant_id)
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
 
-    if len(balances_by_variant) != len(variant_ids):
+    balances_by_variant = {balance.variant_id: balance for balance in balances}
+
+    if set(balances_by_variant) != set(variant_ids):
         raise ReservationError(
             "Inventory balance is missing for one or more order items."
         )
 
-    variants = db.session.execute(
-        select(ProductVariant)
-        .where(ProductVariant.id.in_(variant_ids))
-        .order_by(ProductVariant.id)
-    ).scalars().all()
+    variants = (
+        db.session.execute(
+            select(ProductVariant)
+            .where(ProductVariant.id.in_(variant_ids))
+            .order_by(ProductVariant.id)
+        )
+        .scalars()
+        .all()
+    )
 
     variants_by_id = {variant.id: variant for variant in variants}
 
     for variant_id in variant_ids:
         variant = variants_by_id.get(variant_id)
 
-        if (
-            variant is None
-            or not variant.is_active
-            or not variant.product.is_active
-        ):
+        if variant is None or not variant.is_active or not variant.product.is_active:
             raise ReservationError(
                 "An order item contains an inactive product or variant."
             )
+
+    return balances_by_variant
+
+
+def reserve_order_stock(order_id, expires_at):
+    """Reserve available stock for every item in a pending order.
+
+    The caller owns the transaction and must commit or roll it back.
+    """
+    expires_at = _validate_reservation_arguments(order_id, expires_at)
+
+    order = db.session.execute(
+        select(Order).where(Order.id == order_id).with_for_update()
+    ).scalar_one_or_none()
+
+    if order is None:
+        raise ReservationError("Order not found.")
+
+    if order.status != "PENDING_PAYMENT":
+        raise ReservationError("Only pending-payment orders can reserve stock.")
+
+    requested = _get_order_items(order_id)
+    variant_ids = sorted(requested)
+
+    balances_by_variant = _lock_and_validate_inventory(variant_ids)
 
     existing = db.session.execute(
         select(StockReservation.id)
@@ -122,31 +153,29 @@ def reserve_order_stock(order_id, expires_at):
     if existing is not None:
         raise ReservationError("Stock has already been reserved for this order.")
 
-    expired = db.session.execute(
-        select(StockReservation)
-        .where(
-            StockReservation.variant_id.in_(variant_ids),
-            StockReservation.status == "RESERVED",
-            StockReservation.expires_at <= now,
-        )
-        .with_for_update()
-    ).scalars().all()
+    # Capture time after acquiring inventory locks. A reservation may
+    # expire while this transaction waits for those locks.
+    now = datetime.now(UTC)
 
-    for reservation in expired:
-        reservation.status = "EXPIRED"
+    if expires_at <= now:
+        raise ReservationError("Reservation expiry must be in the future.")
 
-    active_reservations = db.session.execute(
-        select(StockReservation)
-        .where(
-            StockReservation.variant_id.in_(variant_ids),
-            StockReservation.status == "RESERVED",
-            StockReservation.expires_at > now,
+    active_reservations = (
+        db.session.execute(
+            select(StockReservation)
+            .where(
+                StockReservation.variant_id.in_(variant_ids),
+                StockReservation.status == "RESERVED",
+                StockReservation.expires_at > now,
+            )
+            .order_by(
+                StockReservation.variant_id,
+                StockReservation.id,
+            )
         )
-        .order_by(
-            StockReservation.variant_id,
-            StockReservation.id,
-        )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
 
     reserved_by_variant = defaultdict(int)
 
@@ -179,3 +208,122 @@ def reserve_order_stock(order_id, expires_at):
     db.session.flush()
 
     return reservations
+
+
+def reactivate_order_reservations(order_id, expires_at):
+    """Reactivate a failed order's previous reservations for a payment retry.
+
+    Existing reservation rows are reused to preserve the unique
+    (order_id, variant_id) constraint and reservation history.
+
+    The caller owns the transaction and must commit or roll it back.
+    """
+    expires_at = _validate_reservation_arguments(order_id, expires_at)
+
+    order = db.session.execute(
+        select(Order).where(Order.id == order_id).with_for_update()
+    ).scalar_one_or_none()
+
+    if order is None:
+        raise ReservationError("Order not found.")
+
+    if order.status != "PAYMENT_FAILED":
+        raise ReservationError(
+            "Only payment-failed orders can reactivate reservations."
+        )
+
+    requested = _get_order_items(order_id)
+    variant_ids = sorted(requested)
+
+    balances_by_variant = _lock_and_validate_inventory(variant_ids)
+
+    # Lock existing rows after balances, matching the inventory lock order.
+    existing = (
+        db.session.execute(
+            select(StockReservation)
+            .where(StockReservation.order_id == order_id)
+            .order_by(
+                StockReservation.variant_id,
+                StockReservation.id,
+            )
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
+
+    existing_by_variant = {
+        reservation.variant_id: reservation for reservation in existing
+    }
+
+    if len(existing_by_variant) != len(existing) or set(existing_by_variant) != set(
+        variant_ids
+    ):
+        raise ReservationError("Existing reservations do not match the order items.")
+
+    now = datetime.now(UTC)
+
+    if expires_at <= now:
+        raise ReservationError("Reservation expiry must be in the future.")
+
+    for variant_id, quantity in requested.items():
+        reservation = existing_by_variant[variant_id]
+
+        if reservation.quantity != quantity:
+            raise ReservationError("Reserved quantity does not match the order.")
+
+        if reservation.status == "CONSUMED":
+            raise ReservationError("Consumed reservations cannot be reactivated.")
+
+        if reservation.status == "RESERVED" and _as_utc(reservation.expires_at) > now:
+            raise ReservationError("Order already has an active stock reservation.")
+
+        if reservation.status not in {"RESERVED", "RELEASED", "EXPIRED"}:
+            raise ReservationError("Reservation cannot be reactivated.")
+
+    # Lock active reservations for affected variants. The failed order's
+    # previous reservations are inactive and must not consume availability.
+    active_reservations = (
+        db.session.execute(
+            select(StockReservation)
+            .where(
+                StockReservation.variant_id.in_(variant_ids),
+                StockReservation.status == "RESERVED",
+                StockReservation.expires_at > now,
+            )
+            .order_by(
+                StockReservation.variant_id,
+                StockReservation.id,
+            )
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
+
+    reserved_by_variant = defaultdict(int)
+
+    for reservation in active_reservations:
+        if reservation.order_id != order_id:
+            reserved_by_variant[reservation.variant_id] += reservation.quantity
+
+    for variant_id, quantity in requested.items():
+        available = (
+            balances_by_variant[variant_id].quantity_on_hand
+            - reserved_by_variant[variant_id]
+        )
+
+        if available < quantity:
+            raise ReservationError(
+                f"Insufficient available stock for variant {variant_id}."
+            )
+
+    for reservation in existing:
+        reservation.status = "RESERVED"
+        reservation.expires_at = expires_at
+
+    order.status = "PENDING_PAYMENT"
+
+    db.session.flush()
+
+    return existing

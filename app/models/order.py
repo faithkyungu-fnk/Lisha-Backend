@@ -105,6 +105,7 @@ class Order(db.Model):
             "idempotency_key",
             unique=True,
             postgresql_where=db.text("channel = 'ONLINE'"),
+            sqlite_where=db.text("channel = 'ONLINE'"),
         ),
         Index(
             "uq_order_pos_idempotency",
@@ -112,6 +113,7 @@ class Order(db.Model):
             "idempotency_key",
             unique=True,
             postgresql_where=db.text("channel = 'POS'"),
+            sqlite_where=db.text("channel = 'POS'"),
         ),
         db.CheckConstraint(
             "channel IN ('ONLINE', 'POS')",
@@ -146,8 +148,7 @@ class Order(db.Model):
 
     def __repr__(self):
         return (
-            f"<Order {self.order_number} "
-            f"channel={self.channel} status={self.status}>"
+            f"<Order {self.order_number} channel={self.channel} status={self.status}>"
         )
 
 
@@ -234,6 +235,11 @@ class Payment(db.Model):
         index=True,
     )
 
+    idempotency_key = db.Column(
+        db.String(100),
+        nullable=True,
+    )
+
     method = db.Column(
         db.String(10),
         nullable=False,
@@ -317,15 +323,30 @@ class Payment(db.Model):
             name="ck_payment_method_details_valid",
         ),
         Index(
+            "uq_payment_idempotency_per_order",
+            "order_id",
+            "idempotency_key",
+            unique=True,
+            postgresql_where=db.text("idempotency_key IS NOT NULL"),
+            sqlite_where=db.text("idempotency_key IS NOT NULL"),
+        ),
+        Index(
             "uq_payment_one_success_per_order",
             "order_id",
             unique=True,
             postgresql_where=db.text("status = 'SUCCESS'"),
+            sqlite_where=db.text("status = 'SUCCESS'"),
+        ),
+        Index(
+            "uq_payment_one_active_attempt_per_order",
+            "order_id",
+            unique=True,
+            postgresql_where=db.text("status IN ('PENDING', 'PROCESSING')"),
+            sqlite_where=db.text("status IN ('PENDING', 'PROCESSING')"),
         ),
     )
 
     def __repr__(self):
         return (
-            f"<Payment order={self.order_id} "
-            f"method={self.method} status={self.status}>"
+            f"<Payment order={self.order_id} method={self.method} status={self.status}>"
         )

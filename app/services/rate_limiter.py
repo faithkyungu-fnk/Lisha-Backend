@@ -2,7 +2,10 @@ import hashlib
 import ipaddress
 import logging
 import math
+import threading
 import time
+from collections import OrderedDict
+from types import SimpleNamespace
 
 import httpx
 from flask import current_app, request
@@ -18,9 +21,80 @@ LOGIN_WINDOW_SECONDS = 60
 REGISTRATION_LIMIT = 3
 REGISTRATION_WINDOW_SECONDS = 3600
 
+MAX_MEMORY_RATE_LIMIT_ENTRIES = 10_000
+
 
 class RateLimitUnavailable(Exception):
-    """Raised when the shared rate-limit service cannot be reached."""
+    """Raised when the configured rate-limit service is unavailable."""
+
+
+class MemoryPolicy:
+    """Configuration for a local in-memory fixed-window policy."""
+
+    def __init__(self, name, max_requests, window_seconds):
+        self.name = name
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+
+
+class InMemoryRateLimiter:
+    """
+    Thread-safe, bounded in-memory rate limiter.
+
+    Intended exclusively for local development.
+    Counters are not shared between processes and reset on restart.
+    """
+
+    def __init__(self, max_entries=MAX_MEMORY_RATE_LIMIT_ENTRIES):
+        self.login = MemoryPolicy(
+            "login",
+            LOGIN_LIMIT,
+            LOGIN_WINDOW_SECONDS,
+        )
+
+        self.registration = MemoryPolicy(
+            "registration",
+            REGISTRATION_LIMIT,
+            REGISTRATION_WINDOW_SECONDS,
+        )
+
+        self.max_entries = max_entries
+        self._entries = OrderedDict()
+        self._lock = threading.Lock()
+
+    def check(self, policy, identifier):
+        now = time.time()
+        key = (policy.name, identifier)
+
+        with self._lock:
+            entry = self._entries.get(key)
+
+            if entry is None or now >= entry["reset"]:
+                count = 0
+                reset = now + policy.window_seconds
+            else:
+                count = entry["count"]
+                reset = entry["reset"]
+
+            if count < policy.max_requests:
+                count += 1
+
+            self._entries[key] = {
+                "count": count,
+                "reset": reset,
+            }
+
+            self._entries.move_to_end(key)
+
+            while len(self._entries) > self.max_entries:
+                self._entries.popitem(last=False)
+
+            return SimpleNamespace(
+                allowed=count <= policy.max_requests,
+                limit=policy.max_requests,
+                remaining=max(0, policy.max_requests - count),
+                reset=reset,
+            )
 
 
 class UpstashRateLimiter:
@@ -61,10 +135,36 @@ class UpstashRateLimiter:
 
 
 def create_rate_limiter(app):
+    backend = app.config.get(
+        "RATE_LIMITER_BACKEND",
+        "upstash",
+    ).strip().lower()
+
+    if backend == "memory":
+        if not app.debug and not app.config.get("TESTING"):
+            raise RuntimeError(
+                "The in-memory rate limiter is only permitted "
+                "in development and tests."
+            )
+
+        logger.warning(
+            "Using the in-memory rate limiter. "
+            "This is not suitable for production."
+        )
+        return InMemoryRateLimiter()
+
+    if backend != "upstash":
+        raise RuntimeError(
+            f"Unsupported rate-limit backend: {backend}"
+        )
+
     url = app.config.get("UPSTASH_REDIS_REST_URL")
     token = app.config.get("UPSTASH_REDIS_REST_TOKEN")
 
     if not url or not token:
+        logger.error(
+            "Upstash rate limiting is selected but credentials are missing."
+        )
         return None
 
     client = Redis(
@@ -74,7 +174,6 @@ def create_rate_limiter(app):
         allow_telemetry=False,
     )
 
-    # The current SDK creates its HTTP client with timeout=None.
     # Apply a finite timeout to authentication rate-limit requests.
     client._http._client.timeout = httpx.Timeout(3.0)
 
@@ -98,8 +197,6 @@ def get_client_identifier():
     forwarded_header = request.headers.get("X-Forwarded-For", "")
     real_header = request.headers.get("X-Real-IP", "")
 
-    # Vercel supplies the original client IP in X-Forwarded-For.
-    # The first address is the client address documented by Vercel.
     forwarded_ip = _validated_ip(
         forwarded_header.split(",")[0]
     )
@@ -110,7 +207,9 @@ def get_client_identifier():
     identifier = forwarded_ip or real_ip or remote_ip
 
     if not identifier:
-        raise RateLimitUnavailable("Client IP could not be determined.")
+        raise RateLimitUnavailable(
+            "Client IP could not be determined."
+        )
 
     return identifier
 
@@ -131,7 +230,9 @@ def enforce_rate_limit(policy_name):
         identifier = get_client_identifier()
 
         if current_app.config.get("TESTING"):
-            identifier = hashlib.sha256(identifier.encode()).hexdigest()
+            identifier = hashlib.sha256(
+                identifier.encode()
+            ).hexdigest()
 
         policy = getattr(limiter, policy_name)
         result = limiter.check(policy, identifier)
@@ -142,7 +243,10 @@ def enforce_rate_limit(policy_name):
         }, 503
 
     if not result.allowed:
-        retry_after = max(1, math.ceil(result.reset - time.time()))
+        retry_after = max(
+            1,
+            math.ceil(result.reset - time.time()),
+        )
 
         response = current_app.response_class(
             response=current_app.json.dumps({
@@ -151,6 +255,7 @@ def enforce_rate_limit(policy_name):
             status=429,
             mimetype="application/json",
         )
+
         response.headers["Retry-After"] = str(retry_after)
         response.headers["X-RateLimit-Limit"] = str(result.limit)
         response.headers["X-RateLimit-Remaining"] = str(result.remaining)

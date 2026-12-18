@@ -18,6 +18,7 @@ from app.services.inventory_service import (
 )
 from app.services.reservation_service import (
     ReservationError,
+    reactivate_order_reservations,
     reserve_order_stock,
 )
 
@@ -133,9 +134,7 @@ def test_reservation_rejects_insufficient_available_stock(
     db.session.rollback()
 
     balance = db.session.get(InventoryBalance, variant.id)
-    reservations = StockReservation.query.filter_by(
-        order_id=order.id
-    ).all()
+    reservations = StockReservation.query.filter_by(order_id=order.id).all()
 
     assert balance.quantity_on_hand == Decimal("10.000")
     assert reservations == []
@@ -177,7 +176,9 @@ def test_expired_reservation_does_not_block_new_order(
 
     db.session.refresh(expired_reservation)
 
-    assert expired_reservation.status == "EXPIRED"
+    # Reservation creation must not mutate another order's lifecycle.
+    # Expired reservations are excluded from availability by expires_at.
+    assert expired_reservation.status == "RESERVED"
     assert len(reservations) == 1
     assert reservations[0].quantity == 3
 
@@ -271,3 +272,164 @@ def test_invalid_reservation_arguments_are_rejected(
 ):
     with pytest.raises(ReservationError):
         reserve_order_stock(order_id, expires_at)
+
+
+@pytest.mark.parametrize("previous_status", ["RELEASED", "EXPIRED"])
+def test_failed_order_can_reactivate_inactive_reservation(
+    app,
+    reservation_order,
+    previous_status,
+):
+    order, _variant, _ = reservation_order
+    original_expiry = datetime.now(UTC) + timedelta(minutes=10)
+
+    reservations = reserve_order_stock(order.id, original_expiry)
+    db.session.commit()
+
+    reservation = reservations[0]
+    order.status = "PAYMENT_FAILED"
+    reservation.status = previous_status
+
+    if previous_status == "EXPIRED":
+        reservation.expires_at = datetime.now(UTC) - timedelta(minutes=1)
+
+    db.session.commit()
+
+    new_expiry = datetime.now(UTC) + timedelta(minutes=10)
+    reactivated = reactivate_order_reservations(order.id, new_expiry)
+    db.session.commit()
+
+    db.session.refresh(order)
+    db.session.refresh(reservation)
+
+    assert order.status == "PENDING_PAYMENT"
+    assert len(reactivated) == 1
+    assert reservation.status == "RESERVED"
+    assert reservation.quantity == 3
+    assert reservation.expires_at == new_expiry.replace(tzinfo=None)
+
+
+def test_reactivation_rejects_stock_reserved_by_another_order(
+    app,
+    reservation_order,
+):
+    order, variant, customer = reservation_order
+
+    reservations = reserve_order_stock(
+        order.id,
+        datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.session.commit()
+
+    own_reservation = reservations[0]
+    order.status = "PAYMENT_FAILED"
+    own_reservation.status = "RELEASED"
+
+    competing_order = Order(
+        order_number="TEST-RESERVATION-COMPETING",
+        customer_id=customer.id,
+        status="PENDING_PAYMENT",
+        currency="KES",
+        subtotal=Decimal("6800.00"),
+        delivery_phone="+254712345678",
+        idempotency_key="reservation-competing-001",
+    )
+    db.session.add(competing_order)
+    db.session.flush()
+
+    competing_reservation = StockReservation(
+        order_id=competing_order.id,
+        variant_id=variant.id,
+        quantity=8,
+        status="RESERVED",
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.session.add(competing_reservation)
+    db.session.commit()
+
+    with pytest.raises(ReservationError, match="Insufficient available stock"):
+        reactivate_order_reservations(
+            order.id,
+            datetime.now(UTC) + timedelta(minutes=10),
+        )
+
+    db.session.rollback()
+    db.session.refresh(order)
+    db.session.refresh(own_reservation)
+
+    assert order.status == "PAYMENT_FAILED"
+    assert own_reservation.status == "RELEASED"
+
+
+@pytest.mark.parametrize(
+    "reservation_status, expiry_offset",
+    [
+        ("CONSUMED", timedelta(minutes=10)),
+        ("RESERVED", timedelta(minutes=10)),
+    ],
+)
+def test_reactivation_rejects_consumed_or_already_active_reservation(
+    app,
+    reservation_order,
+    reservation_status,
+    expiry_offset,
+):
+    order, _, _ = reservation_order
+
+    reservations = reserve_order_stock(
+        order.id,
+        datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.session.commit()
+
+    reservation = reservations[0]
+    order.status = "PAYMENT_FAILED"
+    reservation.status = reservation_status
+    reservation.expires_at = datetime.now(UTC) + expiry_offset
+    db.session.commit()
+
+    with pytest.raises(ReservationError):
+        reactivate_order_reservations(
+            order.id,
+            datetime.now(UTC) + timedelta(minutes=20),
+        )
+
+    db.session.rollback()
+    db.session.refresh(order)
+    db.session.refresh(reservation)
+
+    assert order.status == "PAYMENT_FAILED"
+    assert reservation.status == reservation_status
+
+
+def test_reactivation_rejects_reservation_quantity_mismatch(
+    app,
+    reservation_order,
+):
+    order, _, _ = reservation_order
+
+    reservations = reserve_order_stock(
+        order.id,
+        datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.session.commit()
+
+    reservation = reservations[0]
+    order.status = "PAYMENT_FAILED"
+    reservation.status = "RELEASED"
+    reservation.quantity = 2
+    db.session.commit()
+
+    with pytest.raises(ReservationError, match="quantity does not match"):
+        reactivate_order_reservations(
+            order.id,
+            datetime.now(UTC) + timedelta(minutes=20),
+        )
+
+    db.session.rollback()
+    db.session.refresh(order)
+    db.session.refresh(reservation)
+
+    assert order.status == "PAYMENT_FAILED"
+    assert reservation.status == "RELEASED"
+    assert reservation.quantity == 2
