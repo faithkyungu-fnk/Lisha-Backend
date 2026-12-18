@@ -63,7 +63,7 @@ def create_app(test_config=None):
     CORS(
         app,
         resources={
-            r"/api/*": {
+            r"/api/.*": {
                 "origins": app.config["CORS_ORIGINS"],
                 "allow_headers": [
                     "Content-Type",
@@ -95,5 +95,9 @@ def create_app(test_config=None):
     app.register_blueprint(products_bp)
     app.register_blueprint(checkout_bp)
     app.register_blueprint(pos_bp)
+
+    from app.cli import register_cli
+
+    register_cli(app)
 
     return app
