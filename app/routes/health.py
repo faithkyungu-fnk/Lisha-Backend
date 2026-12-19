@@ -7,6 +7,16 @@ from app.extensions import db
 health_bp = Blueprint("health", __name__)
 
 
+@health_bp.get("/")
+def index():
+    return jsonify({
+        "status": "ok",
+        "service": "lisha-backend",
+        "message": "This is the Lisha API. Use the /api/... endpoints.",
+        "health": "/api/health",
+    }), 200
+
+
 @health_bp.get("/api/health")
 def health():
     return jsonify({

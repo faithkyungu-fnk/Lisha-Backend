@@ -27,3 +27,5 @@ instance/
 
 # Operating system
 .DS_Store
+.vercel
+.env*
