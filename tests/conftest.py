@@ -1,11 +1,16 @@
 import time
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 
 from app import create_app
 from app.extensions import db
-from app.models import Category, Product
+from app.models import Category, Product, ProductVariant, User
+from app.services.inventory_service import (
+    initialize_inventory_balance,
+    record_stock_movement,
+)
 
 
 class FakeRateLimiter:
@@ -93,3 +98,87 @@ def sample_product(app_context):
     db.session.commit()
 
     return product
+
+
+PASSWORD = "SecureTestPassword123!"
+
+@pytest.fixture
+def api_cashier(app_context):
+    user = User(
+        full_name="API POS Cashier",
+        email="api-pos-cashier@example.com",
+        role="staff",
+        is_active=True,
+    )
+    user.set_password(PASSWORD)
+    db.session.add(user)
+    db.session.commit()
+    return user
+
+
+@pytest.fixture
+def api_admin(app_context):
+    user = User(
+        full_name="API POS Admin",
+        email="api-pos-admin@example.com",
+        role="admin",
+        is_active=True,
+    )
+    user.set_password(PASSWORD)
+    db.session.add(user)
+    db.session.commit()
+    return user
+
+
+@pytest.fixture
+def api_customer(app_context):
+    user = User(
+        full_name="API POS Customer",
+        email="api-pos-customer@example.com",
+        role="customer",
+        is_active=True,
+    )
+    user.set_password(PASSWORD)
+    db.session.add(user)
+    db.session.commit()
+    return user
+
+
+@pytest.fixture
+def api_pos_variant(app_context, sample_product):
+    variant = ProductVariant(
+        product_id=sample_product.id,
+        sku="LSH-API-POS-001",
+        pack_size=Decimal("10.000"),
+        unit="kg",
+        selling_price=Decimal("850.00"),
+        currency="KES",
+        is_active=True,
+    )
+    db.session.add(variant)
+    db.session.flush()
+
+    initialize_inventory_balance(
+        variant.id,
+        low_stock_threshold=Decimal(5),
+    )
+    record_stock_movement(
+        variant.id,
+        "RECEIPT",
+        Decimal(10),
+        "API POS test opening stock",
+    )
+    db.session.commit()
+    return variant
+
+
+@pytest.fixture
+def api_pos_payload(api_pos_variant):
+    return {
+        "items": [
+            {
+                "variant_id": api_pos_variant.id,
+                "quantity": 2,
+            }
+        ]
+    }

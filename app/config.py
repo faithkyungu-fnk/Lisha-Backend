@@ -30,6 +30,7 @@ class Config:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
     DEBUG = _get_bool("FLASK_DEBUG")
+    IS_VERCEL = _get_bool("VERCEL")
 
     CORS_ORIGINS = _get_origins()
 

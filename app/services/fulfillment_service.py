@@ -24,14 +24,19 @@ class FulfillmentError(Exception):
 def fulfill_paid_order(order_id):
     """Fulfil a paid order atomically within the caller's transaction.
 
-    The caller must commit or roll back the transaction.
+    ONLINE orders consume their own active stock reservations.
+    POS orders consume available unreserved stock.
+
     Payment verification and order status transitions belong to the
     payment service, not this function.
-    """
-    if isinstance(order_id, bool) or not isinstance(order_id, Integral):
-        raise FulfillmentError("Invalid order ID.")
 
-    if order_id <= 0:
+    The caller must commit or roll back the transaction.
+    """
+    if (
+        isinstance(order_id, bool)
+        or not isinstance(order_id, Integral)
+        or order_id <= 0
+    ):
         raise FulfillmentError("Invalid order ID.")
 
     order = db.session.execute(
@@ -43,6 +48,9 @@ def fulfill_paid_order(order_id):
 
     if order.status != "PAID":
         raise FulfillmentError("Only paid orders can be fulfilled.")
+
+    if order.channel not in {"ONLINE", "POS"}:
+        raise FulfillmentError("Unsupported order channel.")
 
     payments = (
         db.session.execute(
@@ -60,18 +68,22 @@ def fulfill_paid_order(order_id):
     ]
 
     if len(successful_payments) != 1:
-        raise FulfillmentError("Order must have exactly one successful payment.")
+        raise FulfillmentError(
+            "Order must have exactly one successful payment."
+        )
 
     payment = successful_payments[0]
 
     if Decimal(str(payment.amount)) != Decimal(str(order.subtotal)):
-        raise FulfillmentError("Payment amount does not match order subtotal.")
+        raise FulfillmentError(
+            "Payment amount does not match order subtotal."
+        )
 
     if payment.method not in {"CASH", "MPESA"}:
         raise FulfillmentError("Unsupported payment method.")
 
     if order.channel == "ONLINE" and payment.method != "MPESA":
-        raise FulfillmentError("Payment method is not allowed for this order channel.")
+        raise FulfillmentError("Cash payment is not allowed for online orders.")
 
     items = (
         db.session.execute(
@@ -126,13 +138,17 @@ def fulfill_paid_order(order_id):
         .all()
     )
 
-    balances_by_variant = {balance.variant_id: balance for balance in balances}
+    balances_by_variant = {
+        balance.variant_id: balance for balance in balances
+    }
 
     if set(balances_by_variant) != set(variant_ids):
-        raise FulfillmentError("Inventory balance is missing for an order item.")
+        raise FulfillmentError(
+            "Inventory balance is missing for an order item."
+        )
 
-    # Capture time after acquiring inventory locks. A reservation may expire
-    # while this transaction waits for those locks.
+    # Capture time after acquiring inventory locks. A reservation may
+    # expire while this transaction waits for those locks.
     now = datetime.now(UTC)
 
     active_reservations = (
@@ -156,9 +172,13 @@ def fulfill_paid_order(order_id):
     reserved_by_variant = defaultdict(int)
 
     for reservation in active_reservations:
-        reserved_by_variant[reservation.variant_id] += reservation.quantity
+        reserved_by_variant[reservation.variant_id] += (
+            reservation.quantity
+        )
 
-    if payment.method == "MPESA":
+    if order.channel == "ONLINE":
+        # Online M-Pesa orders reserve stock at checkout. Fulfilment
+        # must consume this order's own reservation.
         own_reservations = {
             reservation.variant_id: reservation
             for reservation in active_reservations
@@ -174,20 +194,27 @@ def fulfill_paid_order(order_id):
             reservation = own_reservations[variant_id]
 
             if reservation.quantity != quantity:
-                raise FulfillmentError("Reserved quantity does not match the order.")
+                raise FulfillmentError(
+                    "Reserved quantity does not match the order."
+                )
 
             if (
                 balances_by_variant[variant_id].quantity_on_hand
-                < (reserved_by_variant[variant_id])
+                < reserved_by_variant[variant_id]
             ):
                 raise FulfillmentError(
                     "Physical stock no longer covers active reservations."
                 )
 
     else:
-        if any(reservation.order_id == order.id for reservation in active_reservations):
+        # POS orders do not reserve stock at creation. They must not consume
+        # stock already reserved for online customer orders.
+        if any(
+            reservation.order_id == order.id
+            for reservation in active_reservations
+        ):
             raise FulfillmentError(
-                "Cash orders must not have active stock reservations."
+                "POS orders must not have active stock reservations."
             )
 
         for variant_id, quantity in requested.items():
@@ -198,7 +225,7 @@ def fulfill_paid_order(order_id):
 
             if available < quantity:
                 raise FulfillmentError(
-                    "Insufficient unreserved stock to fulfil cash order."
+                    "Insufficient unreserved stock to fulfil POS order."
                 )
 
     # Record every sale in this transaction. Any failure must be rolled
@@ -211,7 +238,7 @@ def fulfill_paid_order(order_id):
             order_id=order.id,
         )
 
-    if payment.method == "MPESA":
+    if order.channel == "ONLINE":
         for reservation in active_reservations:
             if reservation.order_id == order.id:
                 reservation.status = "CONSUMED"

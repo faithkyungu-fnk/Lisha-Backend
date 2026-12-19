@@ -89,6 +89,8 @@ def test_pos_order_creates_order_without_reserving_or_deducting_stock(
     assert order.customer_id is None
     assert order.cashier_id == pos_setup["cashier"].id
     assert order.status == "PENDING_PAYMENT"
+    assert order.payment_method == "UNSELECTED"
+    assert order.collection_status == "NOT_APPLICABLE"
     assert order.currency == "KES"
     assert order.subtotal == Decimal("1700.00")
     assert order.delivery_phone is None

@@ -84,17 +84,29 @@ def create_app(test_config=None):
         supports_credentials=True,
     )
 
+    from app.routes.admin import admin_bp
     from app.routes.auth import auth_bp
     from app.routes.checkout import checkout_bp
+    from app.routes.customer import customer_bp
     from app.routes.health import health_bp
+    from app.routes.payments import payments_bp
     from app.routes.pos import pos_bp
     from app.routes.products import products_bp
+    from app.routes.staff import staff_bp
+    from app.routes.training import training_bp
+    from app.routes.veterinary import veterinary_bp
 
     app.register_blueprint(auth_bp)
+    app.register_blueprint(admin_bp)
     app.register_blueprint(health_bp)
     app.register_blueprint(products_bp)
     app.register_blueprint(checkout_bp)
+    app.register_blueprint(customer_bp)
     app.register_blueprint(pos_bp)
+    app.register_blueprint(staff_bp)
+    app.register_blueprint(veterinary_bp)
+    app.register_blueprint(training_bp)
+    app.register_blueprint(payments_bp)
 
     from app.cli import register_cli
 

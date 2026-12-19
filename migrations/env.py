@@ -10,24 +10,20 @@ config = context.config
 fileConfig(config.config_file_name)
 logger = logging.getLogger("alembic.env")
 
+target_db = current_app.extensions["migrate"].db
+
 
 def get_engine():
-    try:
-        return current_app.extensions["migrate"].db.get_engine()
-    except (TypeError, AttributeError):
-        return current_app.extensions["migrate"].db.engine
+    """Return the active Flask-SQLAlchemy engine."""
+    return target_db.engine
 
 
 def get_engine_url():
-    try:
-        return get_engine().url.render_as_string(
-            hide_password=False,
-        ).replace("%", "%%")
-    except AttributeError:
-        return str(get_engine().url).replace("%", "%%")
+    return get_engine().url.render_as_string(
+        hide_password=False,
+    ).replace("%", "%%")
 
 
-target_db = current_app.extensions["migrate"].db
 config.set_main_option("sqlalchemy.url", get_engine_url())
 
 
@@ -140,8 +136,6 @@ def run_migrations_online():
             )
 
         return True
-
-    conf_args["include_object"] = combined_include_object
 
     connectable = get_engine()
 

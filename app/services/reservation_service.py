@@ -9,6 +9,7 @@ from app.models import (
     InventoryBalance,
     Order,
     OrderItem,
+    Product,
     ProductVariant,
     StockReservation,
 )
@@ -80,7 +81,7 @@ def _get_order_items(order_id):
 
 
 def _lock_and_validate_inventory(variant_ids):
-    """Lock inventory balances and verify that all variants remain active."""
+    """Lock balances, products and variants before validating availability."""
     balances = (
         db.session.execute(
             select(InventoryBalance)
@@ -99,11 +100,39 @@ def _lock_and_validate_inventory(variant_ids):
             "Inventory balance is missing for one or more order items."
         )
 
+    # Read the parent IDs first, then lock parents before child variants.
+    variant_rows = db.session.execute(
+        select(ProductVariant.id, ProductVariant.product_id)
+        .where(ProductVariant.id.in_(variant_ids))
+        .order_by(ProductVariant.id)
+    ).all()
+
+    if {row.id for row in variant_rows} != set(variant_ids):
+        raise ReservationError(
+            "An order item contains an inactive product or variant."
+        )
+
+    product_ids = sorted({row.product_id for row in variant_rows})
+
+    products = (
+        db.session.execute(
+            select(Product)
+            .where(Product.id.in_(product_ids))
+            .order_by(Product.id)
+            .with_for_update(read=True)
+        )
+        .scalars()
+        .all()
+    )
+
+    products_by_id = {product.id: product for product in products}
+
     variants = (
         db.session.execute(
             select(ProductVariant)
             .where(ProductVariant.id.in_(variant_ids))
             .order_by(ProductVariant.id)
+            .with_for_update(read=True)
         )
         .scalars()
         .all()
@@ -111,10 +140,16 @@ def _lock_and_validate_inventory(variant_ids):
 
     variants_by_id = {variant.id: variant for variant in variants}
 
-    for variant_id in variant_ids:
-        variant = variants_by_id.get(variant_id)
+    if set(variants_by_id) != set(variant_ids):
+        raise ReservationError(
+            "An order item contains an inactive product or variant."
+        )
 
-        if variant is None or not variant.is_active or not variant.product.is_active:
+    for variant_id in variant_ids:
+        variant = variants_by_id[variant_id]
+        product = products_by_id.get(variant.product_id)
+
+        if product is None or not product.is_active or not variant.is_active:
             raise ReservationError(
                 "An order item contains an inactive product or variant."
             )
@@ -138,6 +173,11 @@ def reserve_order_stock(order_id, expires_at):
 
     if order.status != "PENDING_PAYMENT":
         raise ReservationError("Only pending-payment orders can reserve stock.")
+
+    if order.channel != "ONLINE" or order.payment_method != "MPESA":
+        raise ReservationError(
+            "Only pending online M-Pesa orders can reserve stock."
+        )
 
     requested = _get_order_items(order_id)
     variant_ids = sorted(requested)
@@ -232,6 +272,11 @@ def reactivate_order_reservations(order_id, expires_at):
             "Only payment-failed orders can reactivate reservations."
         )
 
+    if order.channel != "ONLINE" or order.payment_method != "MPESA":
+        raise ReservationError(
+            "Only failed online M-Pesa orders can reactivate reservations."
+        )
+
     requested = _get_order_items(order_id)
     variant_ids = sorted(requested)
 
@@ -323,6 +368,7 @@ def reactivate_order_reservations(order_id, expires_at):
         reservation.expires_at = expires_at
 
     order.status = "PENDING_PAYMENT"
+    order.collection_status = "AWAITING_PAYMENT"
 
     db.session.flush()
 

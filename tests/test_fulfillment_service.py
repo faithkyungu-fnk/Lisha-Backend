@@ -18,7 +18,11 @@ from app.services.fulfillment_service import (
     FulfillmentError,
     fulfill_paid_order,
 )
-from app.services.inventory_service import initialize_inventory_balance
+from app.services.inventory_service import (
+    initialize_inventory_balance,
+    record_stock_movement,
+)
+from app.services.payment_service import PaymentError, record_order_payment
 
 
 @pytest.fixture
@@ -59,18 +63,12 @@ def fulfilment_setup(app, sample_product):
     db.session.flush()
 
     for variant in variants:
-        db.session.add(
-            StockMovement(
-                variant_id=variant.id,
-                movement_type="RECEIPT",
-                quantity_change=Decimal(10),
-                reason="Opening stock",
-            )
+        record_stock_movement(
+            variant_id=variant.id,
+            movement_type="RECEIPT",
+            quantity=Decimal(10),
+            reason="Opening stock",
         )
-        balance = db.session.execute(
-            db.select(InventoryBalance).where(InventoryBalance.variant_id == variant.id)
-        ).scalar_one()
-        balance.quantity_on_hand = Decimal(10)
 
     db.session.flush()
 
@@ -134,6 +132,7 @@ def fulfilment_setup(app, sample_product):
     db.session.commit()
 
     return {
+        "cashier": cashier,
         "variants": variants,
         "create_order": create_order,
     }
@@ -150,6 +149,38 @@ def add_reservation(order, variant_id, quantity, *, expires_at=None):
     db.session.add(reservation)
     db.session.flush()
     return reservation
+
+
+def test_paid_order_can_be_fulfilled_after_variant_deactivation(
+    app,
+    fulfilment_setup,
+):
+    variant = fulfilment_setup["variants"][0]
+    order = fulfilment_setup["create_order"]()
+
+    variant.is_active = False
+    db.session.commit()
+
+    fulfill_paid_order(order.id)
+    db.session.commit()
+
+    balance = db.session.execute(
+        db.select(InventoryBalance).where(
+            InventoryBalance.variant_id == variant.id
+        )
+    ).scalar_one()
+
+    assert balance.quantity_on_hand == Decimal("8.000")
+
+    sale = db.session.execute(
+        db.select(StockMovement).where(
+            StockMovement.order_id == order.id,
+            StockMovement.variant_id == variant.id,
+            StockMovement.movement_type == "SALE",
+        )
+    ).scalar_one()
+
+    assert sale.quantity_change == Decimal(-2)
 
 
 def test_cash_pos_fulfilment_deducts_stock(app, fulfilment_setup):
@@ -346,5 +377,29 @@ def test_fulfilment_rejects_unpaid_order(
 
     with pytest.raises(FulfillmentError, match="Only paid"):
         fulfill_paid_order(order.id)
+
+    db.session.rollback()
+
+
+
+def test_payment_service_rejects_cash_for_online_order(
+    fulfilment_setup,
+):
+    order = fulfilment_setup["create_order"](
+        channel="ONLINE",
+        method="MPESA",
+        suffix="payment-policy",
+    )
+
+    with pytest.raises(PaymentError, match="not allowed"):
+        record_order_payment(
+            order_id=order.id,
+            actor=fulfilment_setup["cashier"],
+            payload={
+                "method": "CASH",
+                "amount_received": "1700.00",
+            },
+            idempotency_key="online-cash-policy-key-01",
+        )
 
     db.session.rollback()

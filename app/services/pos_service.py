@@ -133,6 +133,35 @@ def create_pos_order(cashier, payload, idempotency_key):
 
     variant_ids = sorted(pos_request["items"])
 
+    # Discover parent IDs without locking. All catalogue operations that
+    # acquire both locks use the parent-product-before-variant order.
+    variant_rows = db.session.execute(
+        select(ProductVariant.id, ProductVariant.product_id)
+        .where(ProductVariant.id.in_(variant_ids))
+        .order_by(ProductVariant.id)
+    ).all()
+
+    if {row.id for row in variant_rows} != set(variant_ids):
+        raise POSError("One or more selected products are unavailable.")
+
+    product_ids = sorted({row.product_id for row in variant_rows})
+
+    products = (
+        db.session.execute(
+            select(Product)
+            .where(Product.id.in_(product_ids))
+            .order_by(Product.id)
+            .with_for_update()
+        )
+        .scalars()
+        .all()
+    )
+
+    products_by_id = {product.id: product for product in products}
+
+    if len(products_by_id) != len(product_ids):
+        raise POSError("One or more selected products are unavailable.")
+
     variants = (
         db.session.execute(
             select(ProductVariant)
@@ -148,21 +177,6 @@ def create_pos_order(cashier, payload, idempotency_key):
 
     if len(variants_by_id) != len(variant_ids):
         raise POSError("One or more selected products are unavailable.")
-
-    product_ids = sorted({variant.product_id for variant in variants})
-
-    products = (
-        db.session.execute(
-            select(Product)
-            .where(Product.id.in_(product_ids))
-            .order_by(Product.id)
-            .with_for_update()
-        )
-        .scalars()
-        .all()
-    )
-
-    products_by_id = {product.id: product for product in products}
 
     if len(products_by_id) != len(product_ids):
         raise POSError("One or more selected products are unavailable.")
@@ -214,6 +228,8 @@ def create_pos_order(cashier, payload, idempotency_key):
         customer_id=None,
         cashier_id=locked_cashier.id,
         status="PENDING_PAYMENT",
+        payment_method="UNSELECTED",
+        collection_status="NOT_APPLICABLE",
         currency="KES",
         subtotal=subtotal,
         delivery_phone=None,

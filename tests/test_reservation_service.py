@@ -67,6 +67,8 @@ def reservation_order(inventory_variant):
         order_number="TEST-RESERVATION-001",
         customer_id=customer.id,
         status="PENDING_PAYMENT",
+        payment_method="MPESA",
+        collection_status="AWAITING_PAYMENT",
         currency="KES",
         subtotal=Decimal("2550.00"),
         delivery_phone="+254712345678",
@@ -303,6 +305,8 @@ def test_failed_order_can_reactivate_inactive_reservation(
     db.session.refresh(reservation)
 
     assert order.status == "PENDING_PAYMENT"
+    assert order.payment_method == "MPESA"
+    assert order.collection_status == "AWAITING_PAYMENT"
     assert len(reactivated) == 1
     assert reservation.status == "RESERVED"
     assert reservation.quantity == 3
@@ -433,3 +437,73 @@ def test_reactivation_rejects_reservation_quantity_mismatch(
     assert order.status == "PAYMENT_FAILED"
     assert reservation.status == "RELEASED"
     assert reservation.quantity == 2
+
+
+
+@pytest.mark.parametrize(
+    ("channel", "payment_method"),
+    [
+        ("ONLINE", "CASH"),
+        ("ONLINE", "UNSELECTED"),
+    ],
+)
+def test_reactivation_rejects_non_mpesa_online_orders(
+    reservation_order,
+    channel,
+    payment_method,
+):
+    order, _variant, _customer = reservation_order
+
+    reservations = reserve_order_stock(
+        order.id,
+        datetime.now(UTC) + timedelta(minutes=10),
+    )
+    db.session.commit()
+
+    order.status = "PAYMENT_FAILED"
+    order.channel = channel
+    order.payment_method = payment_method
+    db.session.commit()
+
+    with pytest.raises(
+        ReservationError,
+        match="failed online M-Pesa orders",
+    ):
+        reactivate_order_reservations(
+            order.id,
+            datetime.now(UTC) + timedelta(minutes=20),
+        )
+
+    db.session.rollback()
+    db.session.refresh(order)
+    db.session.refresh(reservations[0])
+
+    assert order.status == "PAYMENT_FAILED"
+    assert order.payment_method == payment_method
+    assert reservations[0].status == "RESERVED"
+
+
+@pytest.mark.parametrize(
+    "payment_method",
+    ["CASH", "UNSELECTED"],
+)
+def test_reservation_rejects_non_mpesa_online_orders(
+    reservation_order,
+    payment_method,
+):
+    order, _variant, _customer = reservation_order
+    order.payment_method = payment_method
+    db.session.commit()
+
+    with pytest.raises(
+        ReservationError,
+        match="pending online M-Pesa orders",
+    ):
+        reserve_order_stock(
+            order.id,
+            datetime.now(UTC) + timedelta(minutes=10),
+        )
+
+    db.session.rollback()
+
+    assert StockReservation.query.filter_by(order_id=order.id).count() == 0

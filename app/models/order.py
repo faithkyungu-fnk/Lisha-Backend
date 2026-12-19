@@ -40,6 +40,32 @@ class Order(db.Model):
         server_default="PENDING_PAYMENT",
     )
 
+    payment_method = db.Column(
+        db.String(12),
+        nullable=False,
+        default="UNSELECTED",
+        server_default="UNSELECTED",
+    )
+
+    collection_status = db.Column(
+        db.String(24),
+        nullable=False,
+        default="NOT_TRACKED",
+        server_default="NOT_TRACKED",
+    )
+
+    collected_at = db.Column(
+        db.DateTime(timezone=True),
+        nullable=True,
+    )
+
+    collected_by_id = db.Column(
+        db.Integer,
+        db.ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+
     currency = db.Column(
         db.String(3),
         nullable=False,
@@ -78,6 +104,12 @@ class Order(db.Model):
         "User",
         foreign_keys=[cashier_id],
         backref="pos_orders",
+    )
+
+    collected_by = db.relationship(
+        "User",
+        foreign_keys=[collected_by_id],
+        backref="collected_orders",
     )
 
     items = db.relationship(
@@ -123,6 +155,16 @@ class Order(db.Model):
             "status IN ('PENDING_PAYMENT', 'PAID', 'PAYMENT_FAILED', "
             "'CANCELLED', 'EXPIRED')",
             name="ck_order_status_valid",
+        ),
+        db.CheckConstraint(
+            "payment_method IN ('UNSELECTED', 'CASH', 'MPESA')",
+            name="ck_order_payment_method_valid",
+        ),
+        db.CheckConstraint(
+            "collection_status IN ('NOT_TRACKED', 'NOT_APPLICABLE', "
+            "'AWAITING_PAYMENT', 'READY_FOR_COLLECTION', 'COLLECTED', "
+            "'EXPIRED', 'CANCELLED')",
+            name="ck_order_collection_status_valid",
         ),
         db.CheckConstraint(
             "(channel = 'ONLINE' AND customer_id IS NOT NULL "

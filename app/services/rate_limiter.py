@@ -39,9 +39,9 @@ class MemoryPolicy:
 
 class InMemoryRateLimiter:
     """
-    Thread-safe, bounded in-memory rate limiter.
+    Thread-safe, bounded in-memory fixed-window rate limiter.
 
-    Intended exclusively for local development.
+    Intended exclusively for local development and tests.
     Counters are not shared between processes and reset on restart.
     """
 
@@ -76,8 +76,8 @@ class InMemoryRateLimiter:
                 count = entry["count"]
                 reset = entry["reset"]
 
-            if count < policy.max_requests:
-                count += 1
+            # Always increment, including rejected attempts.
+            count += 1
 
             self._entries[key] = {
                 "count": count,
@@ -126,7 +126,12 @@ class UpstashRateLimiter:
     def check(self, policy, identifier):
         try:
             return policy.limit(identifier)
-        except (httpx.HTTPError, UpstashError, OSError, TimeoutError) as exc:
+        except (
+            httpx.HTTPError,
+            UpstashError,
+            OSError,
+            TimeoutError,
+        ) as exc:
             logger.warning(
                 "Upstash rate-limit request failed: %s",
                 type(exc).__name__,
@@ -181,7 +186,7 @@ def create_rate_limiter(app):
 
 
 def _validated_ip(value):
-    if not value:
+    if not value or not isinstance(value, str):
         return None
 
     try:
@@ -191,24 +196,33 @@ def _validated_ip(value):
 
 
 def get_client_identifier():
+    """
+    Resolve the client IP using the hosting environment's trust boundary.
+
+    Vercel:
+        Trust X-Real-IP, which the platform supplies as the client IP.
+
+    Local development and tests:
+        Use the direct remote address. Ignore forwarded headers.
+
+    Other hosting environments:
+        Use REMOTE_ADDR. Configure trusted proxy handling at the
+        WSGI/server boundary if the application is deployed elsewhere.
+    """
     if current_app.config.get("TESTING"):
-        return request.remote_addr or "test-client"
+        identifier = request.remote_addr or "test-client"
+        return identifier
 
-    forwarded_header = request.headers.get("X-Forwarded-For", "")
-    real_header = request.headers.get("X-Real-IP", "")
-
-    forwarded_ip = _validated_ip(
-        forwarded_header.split(",")[0]
-    )
-
-    real_ip = _validated_ip(real_header)
-    remote_ip = _validated_ip(request.remote_addr)
-
-    identifier = forwarded_ip or real_ip or remote_ip
+    if current_app.config.get("IS_VERCEL"):
+        identifier = _validated_ip(
+            request.headers.get("X-Real-IP")
+        )
+    else:
+        identifier = _validated_ip(request.remote_addr)
 
     if not identifier:
         raise RateLimitUnavailable(
-            "Client IP could not be determined."
+            "Client IP could not be determined from a trusted source."
         )
 
     return identifier

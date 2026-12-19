@@ -67,6 +67,7 @@ def checkout_variant(app_context, sample_product):
 def checkout_payload(checkout_variant):
     return {
         "fulfillment_method": "PICKUP",
+        "payment_method": "MPESA",
         "phone": "+254712345678",
         "items": [
             {
@@ -95,6 +96,9 @@ def test_checkout_creates_order_and_reserves_stock(
 
     assert created is True
     assert order.status == "PENDING_PAYMENT"
+    assert order.payment_method == "MPESA"
+    assert order.collection_status == "AWAITING_PAYMENT"
+    assert order.payments == []
     assert order.currency == "KES"
     assert order.subtotal == Decimal("1700.00")
     assert order.delivery_phone == "+254712345678"
@@ -419,3 +423,75 @@ def test_expired_reservation_does_not_block_new_checkout(
         .count()
         == 1
     )
+
+def test_checkout_rejects_cash_without_creating_order_or_reservation(
+    checkout_customer,
+    checkout_payload,
+):
+    checkout_payload["payment_method"] = "CASH"
+
+    with pytest.raises(CheckoutError, match="(?i)only supports MPESA"):
+        make_checkout(checkout_customer, checkout_payload)
+
+    assert db.session.query(Order).count() == 0
+    assert db.session.query(StockReservation).count() == 0
+
+
+def test_checkout_accepts_mpesa(
+    checkout_customer,
+    checkout_payload,
+):
+    checkout_payload["payment_method"] = "MPESA"
+
+    order, created = make_checkout(
+        checkout_customer,
+        checkout_payload,
+    )
+
+    assert created is True
+    assert order.payment_method == "MPESA"
+    assert order.status == "PENDING_PAYMENT"
+    assert order.payments == []
+
+
+@pytest.mark.parametrize(
+    "payment_method",
+    ["CARD", "BANK", "CASH_ON_DELIVERY", "", None, 123],
+)
+def test_checkout_rejects_unsupported_payment_methods(
+    checkout_customer,
+    checkout_payload,
+    payment_method,
+):
+    checkout_payload["payment_method"] = payment_method
+
+    with pytest.raises(CheckoutError, match="(?i)payment method"):
+        make_checkout(checkout_customer, checkout_payload)
+
+
+def test_checkout_rejects_missing_payment_method(
+    checkout_customer,
+    checkout_payload,
+):
+    checkout_payload.pop("payment_method")
+
+    with pytest.raises(CheckoutError, match="(?i)payment method"):
+        make_checkout(checkout_customer, checkout_payload)
+
+
+def test_same_idempotency_key_with_different_payment_method_returns_conflict(
+    checkout_customer,
+    checkout_payload,
+):
+    make_checkout(checkout_customer, checkout_payload)
+    db.session.commit()
+
+    changed_payload = {
+        **checkout_payload,
+        "phone": "+254700000001",
+    }
+
+    with pytest.raises(CheckoutError) as error:
+        make_checkout(checkout_customer, changed_payload)
+
+    assert error.value.status_code == 409

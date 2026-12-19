@@ -16,6 +16,7 @@ from app.utils.phone import normalize_phone_number
 RESERVATION_MINUTES = 10
 MAX_CART_ITEMS = 20
 CENT = Decimal("0.01")
+SUPPORTED_PAYMENT_METHODS = {"MPESA"}
 
 
 class CheckoutError(Exception):
@@ -28,7 +29,9 @@ class CheckoutError(Exception):
 
 def _validate_positive_integer(value, field_name):
     if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
-        raise CheckoutError(f"{field_name.capitalize()} must be a positive integer.")
+        raise CheckoutError(
+            f"{field_name.capitalize()} must be a positive integer."
+        )
 
     return int(value)
 
@@ -40,12 +43,15 @@ def _prepare_checkout(payload, idempotency_key, account_phone):
     allowed_fields = {
         "items",
         "fulfillment_method",
+        "payment_method",
         "phone",
         "customer_note",
     }
 
     if set(payload) - allowed_fields:
-        raise CheckoutError("The checkout request contains unsupported fields.")
+        raise CheckoutError(
+            "The checkout request contains unsupported fields."
+        )
 
     fulfillment_method = payload.get("fulfillment_method", "PICKUP")
 
@@ -55,8 +61,20 @@ def _prepare_checkout(payload, idempotency_key, account_phone):
     ):
         raise CheckoutError("Only pickup checkout is currently supported.")
 
+    payment_method = payload.get("payment_method")
+
+    if not isinstance(payment_method, str):
+        raise CheckoutError("A valid payment method is required.")
+
+    payment_method = payment_method.strip().upper()
+
+    if payment_method not in SUPPORTED_PAYMENT_METHODS:
+        raise CheckoutError("Online checkout payment method only supports MPESA.")
+
     if not isinstance(idempotency_key, str):
-        raise CheckoutError("A valid Idempotency-Key header is required.")
+        raise CheckoutError(
+            "A valid Idempotency-Key header is required."
+        )
 
     idempotency_key = idempotency_key.strip()
 
@@ -93,17 +111,18 @@ def _prepare_checkout(payload, idempotency_key, account_phone):
         )
 
         if variant_id in requested:
-            raise CheckoutError("Each product variant may appear only once in checkout.")
+            raise CheckoutError(
+                "Each product variant may appear only once in checkout."
+            )
 
         requested[variant_id] = quantity
 
-    if "phone" in payload:
-        raw_phone = payload["phone"]
-    else:
-        raw_phone = account_phone
+    raw_phone = payload.get("phone", account_phone)
 
     if not isinstance(raw_phone, str) or not raw_phone.strip():
-        raise CheckoutError("A valid checkout phone number is required.")
+        raise CheckoutError(
+            "A valid checkout phone number is required."
+        )
 
     try:
         phone = normalize_phone_number(raw_phone)
@@ -119,13 +138,16 @@ def _prepare_checkout(payload, idempotency_key, account_phone):
         customer_note = customer_note.strip()
 
         if len(customer_note) > 500:
-            raise CheckoutError("Customer note cannot exceed 500 characters.")
+            raise CheckoutError(
+                "Customer note cannot exceed 500 characters."
+            )
 
         if not customer_note:
             customer_note = None
 
     return {
         "items": requested,
+        "payment_method": payment_method,
         "phone": phone,
         "customer_note": customer_note,
         "idempotency_key": idempotency_key,
@@ -150,6 +172,7 @@ def _find_idempotent_order(customer_id, checkout):
 
     if (
         existing_items != checkout["items"]
+        or existing.payment_method != checkout["payment_method"]
         or existing.delivery_phone != checkout["phone"]
         or existing.customer_note != checkout["customer_note"]
     ):
@@ -165,6 +188,12 @@ def create_pickup_order(customer, payload, idempotency_key):
     """
     Create a pickup order and reserve its stock.
 
+    The customer selects CASH or MPESA at checkout.
+    Selecting a method does not itself record a payment.
+
+    Cash on Collection is recorded later by an authorized staff
+    operation when the customer pays and collects the order.
+
     The caller owns the database transaction and must commit on success
     or roll back on every exception.
     """
@@ -179,7 +208,10 @@ def create_pickup_order(customer, payload, idempotency_key):
     ).scalar_one_or_none()
 
     if locked_customer is None:
-        raise CheckoutError("An active customer account is required.", 401)
+        raise CheckoutError(
+            "An active customer account is required.",
+            401,
+        )
 
     checkout = _prepare_checkout(
         payload,
@@ -187,7 +219,10 @@ def create_pickup_order(customer, payload, idempotency_key):
         locked_customer.phone,
     )
 
-    existing = _find_idempotent_order(locked_customer.id, checkout)
+    existing = _find_idempotent_order(
+        locked_customer.id,
+        checkout,
+    )
 
     if existing is not None:
         return existing, False
@@ -201,10 +236,15 @@ def create_pickup_order(customer, payload, idempotency_key):
         .with_for_update()
     ).scalars().all()
 
-    variants_by_id = {variant.id: variant for variant in variants}
+    variants_by_id = {
+        variant.id: variant
+        for variant in variants
+    }
 
     if len(variants_by_id) != len(variant_ids):
-        raise CheckoutError("One or more selected products are unavailable.")
+        raise CheckoutError(
+            "One or more selected products are unavailable."
+        )
 
     order_items = []
     subtotal = Decimal("0.00")
@@ -225,7 +265,9 @@ def create_pickup_order(customer, payload, idempotency_key):
         price = Decimal(variant.selling_price)
 
         if not price.is_finite() or price < 0:
-            raise CheckoutError("A product has an invalid selling price.")
+            raise CheckoutError(
+                "A product has an invalid selling price."
+            )
 
         quantity = checkout["items"][variant_id]
         line_total = (price * quantity).quantize(CENT)
@@ -249,12 +291,16 @@ def create_pickup_order(customer, payload, idempotency_key):
     subtotal = subtotal.quantize(CENT)
 
     if subtotal <= 0:
-        raise CheckoutError("The order total must be greater than zero.")
+        raise CheckoutError(
+            "The order total must be greater than zero."
+        )
 
     order = Order(
         order_number=f"LIS-{uuid4().hex[:12].upper()}",
         customer_id=locked_customer.id,
         status="PENDING_PAYMENT",
+        payment_method=checkout["payment_method"],
+        collection_status="AWAITING_PAYMENT",
         currency="KES",
         subtotal=subtotal,
         delivery_phone=checkout["phone"],
@@ -270,7 +316,8 @@ def create_pickup_order(customer, payload, idempotency_key):
     try:
         reserve_order_stock(
             order.id,
-            datetime.now(UTC) + timedelta(minutes=RESERVATION_MINUTES),
+            datetime.now(UTC)
+            + timedelta(minutes=RESERVATION_MINUTES),
         )
     except ReservationError as exc:
         raise CheckoutError(str(exc), 409) from exc

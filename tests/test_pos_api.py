@@ -7,100 +7,12 @@ from app.extensions import db
 from app.models import (
     InventoryBalance,
     Order,
-    ProductVariant,
     StockMovement,
     StockReservation,
-    User,
-)
-from app.services.inventory_service import (
-    initialize_inventory_balance,
-    record_stock_movement,
 )
 
 PASSWORD = "SecureTestPassword123!"
 IDEMPOTENCY_KEY = "pos-api-idempotency-0001"
-
-
-@pytest.fixture
-def api_cashier(app_context):
-    user = User(
-        full_name="API POS Cashier",
-        email="api-pos-cashier@example.com",
-        role="staff",
-        is_active=True,
-    )
-    user.set_password(PASSWORD)
-    db.session.add(user)
-    db.session.commit()
-    return user
-
-
-@pytest.fixture
-def api_admin(app_context):
-    user = User(
-        full_name="API POS Admin",
-        email="api-pos-admin@example.com",
-        role="admin",
-        is_active=True,
-    )
-    user.set_password(PASSWORD)
-    db.session.add(user)
-    db.session.commit()
-    return user
-
-
-@pytest.fixture
-def api_customer(app_context):
-    user = User(
-        full_name="API POS Customer",
-        email="api-pos-customer@example.com",
-        role="customer",
-        is_active=True,
-    )
-    user.set_password(PASSWORD)
-    db.session.add(user)
-    db.session.commit()
-    return user
-
-
-@pytest.fixture
-def api_pos_variant(app_context, sample_product):
-    variant = ProductVariant(
-        product_id=sample_product.id,
-        sku="LSH-API-POS-001",
-        pack_size=Decimal("10.000"),
-        unit="kg",
-        selling_price=Decimal("850.00"),
-        currency="KES",
-        is_active=True,
-    )
-    db.session.add(variant)
-    db.session.flush()
-
-    initialize_inventory_balance(
-        variant.id,
-        low_stock_threshold=Decimal(5),
-    )
-    record_stock_movement(
-        variant.id,
-        "RECEIPT",
-        Decimal(10),
-        "API POS test opening stock",
-    )
-    db.session.commit()
-    return variant
-
-
-@pytest.fixture
-def api_pos_payload(api_pos_variant):
-    return {
-        "items": [
-            {
-                "variant_id": api_pos_variant.id,
-                "quantity": 2,
-            }
-        ]
-    }
 
 
 def csrf_headers(client):
@@ -252,6 +164,8 @@ def test_pos_creates_order_without_reserving_or_deducting_stock(
     assert response.status_code == 201
 
     data = response.get_json()["data"]
+    assert isinstance(data["id"], int)
+    assert data["id"] > 0
     assert data["channel"] == "POS"
     assert data["status"] == "PENDING_PAYMENT"
     assert data["currency"] == "KES"
@@ -322,6 +236,7 @@ def test_pos_idempotent_replay_returns_existing_order(
     first_data = first.get_json()["data"]
     second_data = second.get_json()["data"]
 
+    assert first_data["id"] == second_data["id"]
     assert first_data["order_number"] == second_data["order_number"]
 
     with app.app_context():

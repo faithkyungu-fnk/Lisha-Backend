@@ -1,0 +1,97 @@
+from decimal import Decimal
+
+from flask import Blueprint, jsonify, request
+from sqlalchemy.exc import IntegrityError
+
+from app.extensions import db
+from app.services.payment_service import (
+    PaymentError,
+    record_order_payment,
+)
+from app.utils.authorization import get_current_user, roles_required
+
+payments_bp = Blueprint("payments", __name__)
+
+
+def _serialize_payment(payment):
+    return {
+        "id": payment.id,
+        "order_id": payment.order_id,
+        "method": payment.method,
+        "provider": payment.provider,
+        "status": payment.status,
+        "amount": str(Decimal(payment.amount)),
+        "amount_received": (
+            str(Decimal(payment.amount_received))
+            if payment.amount_received is not None
+            else None
+        ),
+        "change_given": (
+            str(Decimal(payment.change_given))
+            if payment.change_given is not None
+            else None
+        ),
+        "phone_number": payment.phone_number,
+        "mpesa_receipt_number": payment.mpesa_receipt_number,
+        "created_at": payment.created_at.isoformat(),
+        "updated_at": payment.updated_at.isoformat(),
+    }
+
+
+@payments_bp.post("/api/orders/<int:order_id>/payments")
+@roles_required("staff", "admin")
+def record_payment(order_id):
+    if not request.is_json:
+        return jsonify({"error": "A valid JSON object is required."}), 400
+
+    payload = request.get_json(silent=True)
+
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A valid JSON object is required."}), 400
+
+    try:
+        payment, created = record_order_payment(
+            order_id=order_id,
+            actor=get_current_user(),
+            payload=payload,
+            idempotency_key=request.headers.get("Idempotency-Key"),
+        )
+
+        response_data = _serialize_payment(payment)
+        db.session.commit()
+
+    except PaymentError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), error.status_code
+
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({
+            "error": (
+                "A conflicting payment request was detected. "
+                "Retry using the original Idempotency-Key."
+            )
+        }), 409
+
+    except Exception:
+        db.session.rollback()
+        raise
+
+    if response_data["method"] == "MPESA":
+        message = (
+            "M-Pesa payment attempt recorded. Payment remains pending "
+            "until verified by the payment provider."
+        )
+        status_code = 202
+    else:
+        message = (
+            "Cash payment recorded and order fulfilled."
+            if created
+            else "Existing payment retrieved successfully."
+        )
+        status_code = 201 if created else 200
+
+    return jsonify({
+        "message": message,
+        "data": response_data,
+    }), status_code

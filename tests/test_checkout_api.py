@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from app.extensions import db
 from app.models import (
     Order,
+    Payment,
     ProductVariant,
     StockReservation,
     User,
@@ -66,6 +67,7 @@ def api_variant(app_context, sample_product):
 def api_checkout_payload(api_variant):
     return {
         "fulfillment_method": "PICKUP",
+        "payment_method": "MPESA",
         "phone": "+254712345678",
         "items": [
             {
@@ -204,6 +206,8 @@ def test_checkout_creates_order_and_reservation(
 
     data = response.get_json()["data"]
     assert data["status"] == "PENDING_PAYMENT"
+    assert data["payment_method"] == "MPESA"
+    assert data["collection_status"] == "AWAITING_PAYMENT"
     assert data["currency"] == "KES"
     assert data["subtotal"] == "1700.00"
     assert data["fulfillment_method"] == "PICKUP"
@@ -349,3 +353,81 @@ def test_checkout_reraises_unrelated_integrity_error(
         )
 
     assert exc_info.value is original_error
+
+
+
+def test_checkout_rejects_cash_without_creating_order_or_reservation(
+    client,
+    app,
+    api_customer,
+    api_checkout_payload,
+):
+    authenticate(client, api_customer)
+    payload = {
+        **api_checkout_payload,
+        "payment_method": "CASH",
+    }
+
+    response = checkout_request(
+        client,
+        payload,
+        csrf_headers(client),
+    )
+
+    assert response.status_code == 400
+    assert "only supports MPESA" in response.get_json()["error"]
+
+    with app.app_context():
+        assert db.session.query(Order).count() == 0
+        assert db.session.query(Payment).count() == 0
+        assert db.session.query(StockReservation).count() == 0
+
+
+def test_checkout_rejects_reused_key_with_different_payment_method(
+    client,
+    api_customer,
+    api_checkout_payload,
+):
+    authenticate(client, api_customer)
+    headers = csrf_headers(client)
+
+    first = checkout_request(
+        client,
+        api_checkout_payload,
+        headers,
+    )
+    assert first.status_code == 201
+
+    changed_payload = {
+        **api_checkout_payload,
+        "phone": "+254700000001",
+    }
+    second = checkout_request(
+        client,
+        changed_payload,
+        headers,
+    )
+
+    assert second.status_code == 409
+    assert "different checkout" in second.get_json()["error"]
+
+
+def test_checkout_rejects_unsupported_payment_method(
+    client,
+    api_customer,
+    api_checkout_payload,
+):
+    authenticate(client, api_customer)
+    payload = {
+        **api_checkout_payload,
+        "payment_method": "CASH_ON_DELIVERY",
+    }
+
+    response = checkout_request(
+        client,
+        payload,
+        csrf_headers(client),
+    )
+
+    assert response.status_code == 400
+    assert "payment method" in response.get_json()["error"].lower()

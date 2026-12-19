@@ -46,6 +46,8 @@ def _serialize_order(order):
     return {
         "order_number": order.order_number,
         "status": order.status,
+        "payment_method": order.payment_method,
+        "collection_status": order.collection_status,
         "currency": order.currency,
         "subtotal": str(Decimal(order.subtotal)),
         "fulfillment_method": "PICKUP",
