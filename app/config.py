@@ -14,11 +14,11 @@ def _get_bool(name, default=False):
 def _get_origins():
     raw_origins = os.getenv(
         "CORS_ORIGINS",
-        "http://localhost:5173",
+        "http://localhost:5173,https://lisha-frontend.vercel.app",
     )
 
     return [
-        origin.strip()
+        origin.strip().rstrip("/")
         for origin in raw_origins.split(",")
         if origin.strip()
     ]
