@@ -1,0 +1,3 @@
+{
+  "buildCommand": "python -m flask --app run.py db upgrade"
+}
