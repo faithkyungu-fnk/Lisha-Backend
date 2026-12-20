@@ -86,14 +86,14 @@ def test_generate_stk_password():
 def test_generate_timestamp_uses_nairobi_timezone():
     timestamp = daraja.generate_timestamp()
 
-    parsed = datetime.strptime(
+    actual = datetime.strptime(
         timestamp,
         "%Y%m%d%H%M%S",
-    )
+    ).replace(tzinfo=ZoneInfo("Africa/Nairobi"))
 
-    assert parsed.tzinfo is None
-    assert len(timestamp) == 14
+    expected = datetime.now(ZoneInfo("Africa/Nairobi"))
 
+    assert abs((expected - actual).total_seconds()) < 5
 
 def test_get_access_token(daraja_config):
     client = FakeHTTPClient([
@@ -263,3 +263,106 @@ def test_incomplete_configuration_raises_error(app):
     with app.app_context():
         with pytest.raises(daraja.DarajaError):
             daraja.get_access_token(client=FakeHTTPClient([]))
+
+
+def test_stk_push_rejection_becomes_daraja_error(daraja_config):
+    client = FakeHTTPClient([
+        FakeResponse({
+            "access_token": "test-access-token",
+            "expires_in": "3599",
+        }),
+        FakeResponse({
+            "ResponseCode": "1",
+            "ResponseDescription": "Rejected",
+        }),
+    ])
+
+    with pytest.raises(daraja.DarajaError):
+        daraja.initiate_stk_push(
+            phone_number="+254712345678",
+            amount=100,
+            account_reference="LISHA-ORDER-1",
+            transaction_desc="Lisha order payment",
+            callback_url="https://example.com/callback",
+            client=client,
+        )
+
+
+def test_stk_push_timeout_becomes_daraja_error(daraja_config):
+    class TimeoutClient:
+        def get(self, url, **kwargs):
+            return FakeResponse({
+                "access_token": "test-access-token",
+                "expires_in": "3599",
+            })
+
+        def post(self, url, **kwargs):
+            raise httpx.TimeoutException("Request timed out")
+
+    with pytest.raises(daraja.DarajaError):
+        daraja.initiate_stk_push(
+            phone_number="+254712345678",
+            amount=100,
+            account_reference="LISHA-ORDER-1",
+            transaction_desc="Lisha order payment",
+            callback_url="https://example.com/callback",
+            client=TimeoutClient(),
+        )
+
+
+def test_stk_push_invalid_json_becomes_daraja_error(daraja_config):
+    class InvalidJSONResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            raise ValueError("Invalid JSON")
+
+    client = FakeHTTPClient([
+        FakeResponse({
+            "access_token": "test-access-token",
+            "expires_in": "3599",
+        }),
+        InvalidJSONResponse(),
+    ])
+
+    with pytest.raises(daraja.DarajaError):
+        daraja.initiate_stk_push(
+            phone_number="+254712345678",
+            amount=100,
+            account_reference="LISHA-ORDER-1",
+            transaction_desc="Lisha order payment",
+            callback_url="https://example.com/callback",
+            client=client,
+        )
+
+
+@pytest.mark.parametrize(
+    "callback_url",
+    [
+        "http://example.com/callback",
+        "https://",
+        "https:// ",
+        "https://example.com:invalid/callback",
+        "",
+        None,
+    ],
+)
+def test_initiate_stk_push_rejects_invalid_callback_url(
+    daraja_config,
+    callback_url,
+):
+    client = FakeHTTPClient([])
+
+    with pytest.raises(daraja.DarajaError):
+        daraja.initiate_stk_push(
+            phone_number="+254712345678",
+            amount=100,
+            account_reference="LISHA-ORDER-1",
+            transaction_desc="Lisha order payment",
+            callback_url=callback_url,
+            client=client,
+        )
+
+    assert client.get_calls == []
+    assert client.post_calls == []

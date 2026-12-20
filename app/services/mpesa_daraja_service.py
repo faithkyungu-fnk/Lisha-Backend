@@ -5,6 +5,7 @@ import threading
 import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 
 import httpx
 from flask import current_app
@@ -177,7 +178,23 @@ def _validate_stk_request(
     if not isinstance(transaction_desc, str) or not transaction_desc.strip():
         raise DarajaError("Transaction description is required.")
 
-    if not isinstance(callback_url, str) or not callback_url.startswith("https://"):
+    if not isinstance(callback_url, str):
+        raise DarajaError("A valid HTTPS callback URL is required.")
+
+    try:
+        parsed_url = urlsplit(callback_url)
+
+        valid_callback_url = (
+            parsed_url.scheme == "https"
+            and parsed_url.hostname is not None
+            and not any(char.isspace() for char in parsed_url.hostname)
+            and parsed_url.port != 0
+        )
+
+    except ValueError:
+        valid_callback_url = False
+
+    if not valid_callback_url:
         raise DarajaError("A valid HTTPS callback URL is required.")
 
     return phone_number
