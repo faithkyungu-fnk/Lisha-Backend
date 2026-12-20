@@ -66,7 +66,10 @@ class Config:
 
     SESSION_COOKIE_NAME = "lisha_session"
     SESSION_COOKIE_HTTPONLY = True
-    SESSION_COOKIE_SECURE = _get_bool("SESSION_COOKIE_SECURE")
+    SESSION_COOKIE_SECURE = _get_bool(
+        "SESSION_COOKIE_SECURE",
+        IS_VERCEL,
+    )
     SESSION_COOKIE_SAMESITE = os.getenv("SESSION_COOKIE_SAMESITE") or (
         "None" if SESSION_COOKIE_SECURE else "Lax"
     )
