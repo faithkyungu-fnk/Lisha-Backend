@@ -1,12 +1,18 @@
 from decimal import Decimal, InvalidOperation
 
+from flask import current_app
 from sqlalchemy import select
 
 from app.extensions import db
-from app.models import Order, Payment
+from app.models import Order, Payment, StockReservation
 from app.services.fulfillment_service import (
     FulfillmentError,
     fulfill_paid_order,
+)
+
+from app.services.mpesa_daraja_service import (
+    DarajaError,
+    initiate_stk_push,
 )
 
 
@@ -121,6 +127,91 @@ def _validate_replayed_request(
             409,
         )
 
+
+def initiate_mpesa_payment(payment_id):
+    """Submit an existing pending payment to Safaricom."""
+
+    payment = db.session.execute(
+        select(Payment)
+        .where(Payment.id == payment_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if payment is None:
+        raise PaymentError("Payment not found.", 404)
+
+    if payment.method != "MPESA" or payment.provider != "MPESA":
+        raise PaymentError("This is not an M-Pesa payment.")
+
+    if payment.status != "PENDING":
+        raise PaymentError(
+            "This payment cannot be initiated.",
+            409,
+        )
+
+    if payment.checkout_request_id or payment.merchant_request_id:
+        raise PaymentError(
+            "This payment has already been submitted to Safaricom.",
+            409,
+        )
+
+    callback_url = current_app.config.get("MPESA_CALLBACK_URL")
+
+    if not callback_url:
+        raise PaymentError(
+            "M-Pesa callback URL is not configured.",
+            500,
+        )
+
+    amount = Decimal(str(payment.amount))
+
+    if amount != amount.to_integral_value():
+        raise PaymentError(
+            "M-Pesa payments must use whole KES amounts.",
+        )
+
+    payment.status = "PROCESSING"
+    db.session.commit()
+
+    try:
+        response = initiate_stk_push(
+            phone_number=payment.phone_number,
+            amount=int(amount),
+            account_reference=f"LISHA-{payment.order_id}",
+            transaction_desc=f"Payment for order {payment.order_id}",
+            callback_url=callback_url,
+        )
+
+    except DarajaError as error:
+        # Keep PROCESSING because a network failure does not always establish
+        # whether Safaricom received the request.
+        raise PaymentError(
+            "Unable to confirm M-Pesa request submission. "
+            "Payment requires reconciliation.",
+            502,
+        ) from error
+
+    merchant_request_id = response.get("MerchantRequestID")
+    checkout_request_id = response.get("CheckoutRequestID")
+
+    if (
+        not isinstance(merchant_request_id, str)
+        or not merchant_request_id.strip()
+        or not isinstance(checkout_request_id, str)
+        or not checkout_request_id.strip()
+    ):
+        raise PaymentError(
+            "Safaricom returned an incomplete payment response.",
+            502,
+        )
+
+    payment.merchant_request_id = merchant_request_id
+    payment.checkout_request_id = checkout_request_id
+    payment.status = "PENDING"
+
+    db.session.commit()
+
+    return payment
 
 def record_order_payment(
     *,

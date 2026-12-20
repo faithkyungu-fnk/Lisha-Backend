@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from app.extensions import db
 from app.services.payment_service import (
     PaymentError,
+    initiate_mpesa_payment,
     record_order_payment,
 )
 from app.utils.authorization import get_current_user, roles_required
@@ -57,8 +58,20 @@ def record_payment(order_id):
             idempotency_key=request.headers.get("Idempotency-Key"),
         )
 
-        response_data = _serialize_payment(payment)
+        payment_id = payment.id
+
+        # Save the payment before making an external API request.
         db.session.commit()
+
+        if (
+            payment.method == "MPESA"
+            and payment.status == "PENDING"
+            and not payment.checkout_request_id
+            and not payment.merchant_request_id
+        ):
+            payment = initiate_mpesa_payment(payment_id)
+
+        response_data = _serialize_payment(payment)
 
     except PaymentError as error:
         db.session.rollback()
@@ -78,11 +91,15 @@ def record_payment(order_id):
         raise
 
     if response_data["method"] == "MPESA":
-        message = (
-            "M-Pesa payment attempt recorded. Payment remains pending "
-            "until verified by the payment provider."
-        )
+        if created:
+            message = (
+                "M-Pesa STK Push submitted. Awaiting payment confirmation."
+            )
+        else:
+            message = "Existing M-Pesa payment retrieved successfully."
+
         status_code = 202
+
     else:
         message = (
             "Cash payment recorded and order fulfilled."
