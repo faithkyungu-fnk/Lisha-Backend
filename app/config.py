@@ -34,6 +34,18 @@ class Config:
 
     CORS_ORIGINS = _get_origins()
 
+    # Safaricom Daraja (M-Pesa)
+    MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT", "sandbox").strip().lower()
+    MPESA_CONSUMER_KEY = os.getenv("MPESA_CONSUMER_KEY")
+    MPESA_CONSUMER_SECRET = os.getenv("MPESA_CONSUMER_SECRET")
+    MPESA_PASSKEY = os.getenv("MPESA_PASSKEY")
+    MPESA_SHORTCODE = os.getenv("MPESA_SHORTCODE")
+
+    MPESA_BASE_URLS = {
+        "sandbox": "https://sandbox.safaricom.co.ke",
+        "production": "https://api.safaricom.co.ke",
+    }
+
     UPSTASH_REDIS_REST_URL = (
         os.getenv("LISHA_RATE_LIMIT_KV_REST_API_URL")
         or os.getenv("KV_REST_API_URL")
