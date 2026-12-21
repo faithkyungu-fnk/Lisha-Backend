@@ -111,6 +111,7 @@ def payment_api_setup(app_context, sample_product):
 
     return {
         "cashier_id": cashier.id,
+        "customer_id": customer.id,
         "variant_id": variant.id,
         "pos_order_id": pos_order_id,
         "online_order_id": online_order_id,
@@ -146,6 +147,25 @@ def payment_request(
         headers=request_headers,
     )
 
+
+def customer_payment_request(
+    client,
+    order_id,
+    payload,
+    *,
+    key,
+    headers=None,
+):
+    request_headers = {
+        **(headers or {}),
+        "Idempotency-Key": key,
+    }
+
+    return client.post(
+        f"/api/orders/{order_id}/payments/mpesa",
+        json=payload,
+        headers=request_headers,
+    )
 
 def test_pos_cash_payment_fulfils_order_and_deducts_stock(
     client,
@@ -359,3 +379,201 @@ def test_cash_payment_rolls_back_when_fulfilment_fails(
             movement_type="SALE",
         ).count()
         assert sales_count == 0
+
+
+def test_customer_can_initiate_mpesa_for_own_online_order(
+    client,
+    app,
+    payment_api_setup,
+    monkeypatch,
+):
+    authenticate(client, payment_api_setup["customer_id"])
+
+    def mock_initiate_mpesa_payment(payment_id):
+        payment = db.session.get(Payment, payment_id)
+        payment.status = "PENDING"
+        payment.merchant_request_id = "test-merchant-request"
+        payment.checkout_request_id = "test-checkout-request"
+        db.session.commit()
+        return payment
+
+    monkeypatch.setattr(
+        "app.routes.payments.initiate_mpesa_payment",
+        mock_initiate_mpesa_payment,
+    )
+
+    response = customer_payment_request(
+        client,
+        payment_api_setup["online_order_id"],
+        {"phone_number": "254712345678"},
+        key="customer-mpesa-online-001",
+        headers=csrf_headers(client),
+    )
+
+    assert response.status_code == 201
+
+    data = response.get_json()["data"]
+
+    assert data["method"] == "MPESA"
+    assert data["provider"] == "MPESA"
+    assert data["status"] == "PENDING"
+    assert data["phone_number"] == "254712345678"
+    assert data["order_id"] == payment_api_setup["online_order_id"]
+
+    with app.app_context():
+        order = db.session.get(
+            Order,
+            payment_api_setup["online_order_id"],
+        )
+
+        assert order.status == "PENDING_PAYMENT"
+        assert order.payment_method == "MPESA"
+
+        payment = db.session.get(Payment, data["id"])
+
+        assert payment is not None
+        assert payment.status == "PENDING"
+        assert payment.checkout_request_id == "test-checkout-request"
+
+
+def test_customer_cannot_pay_another_customers_order(
+    client,
+    payment_api_setup,
+):
+    # Create a second customer.
+    other_customer = User(
+        full_name="Another Payment Customer",
+        email="another-payment-customer@example.com",
+        role="customer",
+        is_active=True,
+    )
+    other_customer.set_password(PASSWORD)
+
+    db.session.add(other_customer)
+    db.session.flush()
+
+    # Create an online order belonging to the second customer.
+    other_order = Order(
+        order_number="PAY-API-OTHER-CUSTOMER",
+        channel="ONLINE",
+        customer_id=other_customer.id,
+        status="PENDING_PAYMENT",
+        payment_method="UNSELECTED",
+        currency="KES",
+        subtotal=Decimal("1700.00"),
+        delivery_phone="0712345678",
+        idempotency_key="payment-api-other-customer-order",
+    )
+
+    db.session.add(other_order)
+    db.session.commit()
+
+    # Authenticate as the original customer, not the order owner.
+    authenticate(client, payment_api_setup["customer_id"])
+
+    response = customer_payment_request(
+        client,
+        other_order.id,
+        {"phone_number": "254712345678"},
+        key="customer-mpesa-ownership-001",
+        headers=csrf_headers(client),
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["error"] == "Order not found."
+
+    # Confirm no payment was created.
+    payment_count = db.session.query(Payment).filter_by(
+        order_id=other_order.id,
+    ).count()
+
+    assert payment_count == 0
+
+
+def test_customer_cannot_initiate_mpesa_for_pos_order(
+    client,
+    app,
+    payment_api_setup,
+):
+    authenticate(client, payment_api_setup["customer_id"])
+
+    response = customer_payment_request(
+        client,
+        payment_api_setup["pos_order_id"],
+        {"phone_number": "254712345678"},
+        key="customer-mpesa-pos-001",
+        headers=csrf_headers(client),
+    )
+
+    assert response.status_code == 404
+    assert response.get_json()["error"] == "Order not found."
+
+    with app.app_context():
+        payment_count = db.session.query(Payment).filter_by(
+            order_id=payment_api_setup["pos_order_id"],
+        ).count()
+
+        assert payment_count == 0
+
+
+def test_customer_mpesa_request_is_idempotent(
+    client,
+    app,
+    payment_api_setup,
+    monkeypatch,
+):
+    authenticate(client, payment_api_setup["customer_id"])
+
+    initiation_calls = []
+
+    def mock_initiate_mpesa_payment(payment_id):
+        initiation_calls.append(payment_id)
+
+        payment = db.session.get(Payment, payment_id)
+        payment.status = "PENDING"
+        payment.merchant_request_id = "test-merchant-idempotent"
+        payment.checkout_request_id = "test-checkout-idempotent"
+        db.session.commit()
+
+        return payment
+
+    monkeypatch.setattr(
+        "app.routes.payments.initiate_mpesa_payment",
+        mock_initiate_mpesa_payment,
+    )
+
+    key = "customer-mpesa-idempotent-001"
+    payload = {"phone_number": "254712345678"}
+
+    first_response = customer_payment_request(
+        client,
+        payment_api_setup["online_order_id"],
+        payload,
+        key=key,
+        headers=csrf_headers(client),
+    )
+
+    second_response = customer_payment_request(
+        client,
+        payment_api_setup["online_order_id"],
+        payload,
+        key=key,
+        headers=csrf_headers(client),
+    )
+
+    assert first_response.status_code == 201
+    assert second_response.status_code == 200
+
+    assert first_response.get_json()["data"]["id"] == (
+        second_response.get_json()["data"]["id"]
+    )
+
+    # Only one STK Push initiation should occur.
+    assert len(initiation_calls) == 1
+
+    with app.app_context():
+        payment_count = db.session.query(Payment).filter_by(
+            order_id=payment_api_setup["online_order_id"],
+        ).count()
+
+        assert payment_count == 1
