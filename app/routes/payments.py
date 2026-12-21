@@ -115,6 +115,74 @@ def record_payment(order_id):
     }), status_code
 
 
+@payments_bp.post("/api/orders/<int:order_id>/payments/mpesa")
+@roles_required("customer")
+def customer_initiate_mpesa_payment(order_id):
+    if not request.is_json:
+        return jsonify({"error": "A valid JSON object is required."}), 400
+
+    payload = request.get_json(silent=True)
+
+    if not isinstance(payload, dict):
+        return jsonify({"error": "A valid JSON object is required."}), 400
+
+    # Customers can only initiate M-Pesa payments through this endpoint.
+    payment_payload = {
+        "method": "MPESA",
+        "phone_number": payload.get("phone_number"),
+    }
+
+    try:
+        payment, created = record_order_payment(
+            order_id=order_id,
+            actor=get_current_user(),
+            payload=payment_payload,
+            idempotency_key=request.headers.get("Idempotency-Key"),
+            required_channel="ONLINE",
+            allowed_methods={"MPESA"},
+        )
+
+        payment_id = payment.id
+
+        # Save the payment before contacting Safaricom.
+        db.session.commit()
+
+        if (
+            payment.status == "PENDING"
+            and not payment.checkout_request_id
+            and not payment.merchant_request_id
+        ):
+            payment = initiate_mpesa_payment(payment_id)
+
+        response_data = _serialize_payment(payment)
+
+        return jsonify({
+            "message": (
+                "M-Pesa STK Push submitted. Awaiting payment confirmation."
+                if payment.status in {"PENDING", "PROCESSING"}
+                else "Payment request processed."
+            ),
+            "data": response_data,
+        }), 201 if created else 200
+
+    except PaymentError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), error.status_code
+
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({
+            "error": (
+                "A conflicting payment request was detected. "
+                "Retry using the original Idempotency-Key."
+            )
+        }), 409
+
+    except Exception:
+        db.session.rollback()
+        raise
+
+
 @payments_bp.post("/api/payments/mpesa/callback")
 @csrf.exempt
 def mpesa_callback():

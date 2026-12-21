@@ -373,7 +373,7 @@ def _validate_phone(value):
 
 
 def _authorize_payment_actor(order, actor):
-    if actor is None or actor.role not in {"staff", "admin"}:
+    if actor is None or actor.role not in {"customer", "staff", "admin"}:
         raise PaymentError(
             "You do not have permission to record payments.",
             403,
@@ -382,6 +382,17 @@ def _authorize_payment_actor(order, actor):
     if not actor.is_active:
         raise PaymentError("Your account is inactive.", 403)
 
+    # Customers can only pay for their own online orders.
+    if actor.role == "customer":
+        if (
+            order.channel != "ONLINE"
+            or order.customer_id != actor.id
+        ):
+            raise PaymentError("Order not found.", 404)
+
+        return
+
+    # Preserve the existing POS restriction for staff.
     if (
         order.channel == "POS"
         and order.cashier_id != actor.id
