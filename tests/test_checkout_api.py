@@ -206,6 +206,9 @@ def test_checkout_creates_order_and_reservation(
 
     data = response.get_json()["data"]
     assert data["status"] == "PENDING_PAYMENT"
+    assert isinstance(data["id"], int)
+    assert isinstance(data["order_number"], str)
+    assert data["order_number"]
     assert data["payment_method"] == "MPESA"
     assert data["collection_status"] == "AWAITING_PAYMENT"
     assert data["currency"] == "KES"

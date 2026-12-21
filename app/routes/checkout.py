@@ -44,6 +44,7 @@ def _serialize_order(order):
     )
 
     return {
+        "id": order.id,
         "order_number": order.order_number,
         "status": order.status,
         "payment_method": order.payment_method,
