@@ -1,5 +1,8 @@
 from decimal import Decimal, InvalidOperation
 
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
+
 from flask import current_app
 from sqlalchemy import select
 
@@ -22,6 +25,305 @@ class PaymentError(Exception):
     def __init__(self, message, status_code=400):
         super().__init__(message)
         self.status_code = status_code
+
+def _parse_mpesa_callback(payload):
+    """Validate and extract the Safaricom STK callback payload."""
+
+    if not isinstance(payload, dict):
+        raise PaymentError("Invalid M-Pesa callback payload.")
+
+    body = payload.get("Body")
+
+    if not isinstance(body, dict):
+        raise PaymentError("Invalid M-Pesa callback body.")
+
+    callback = body.get("stkCallback")
+
+    if not isinstance(callback, dict):
+        raise PaymentError("Invalid STK callback data.")
+
+    merchant_request_id = callback.get("MerchantRequestID")
+    checkout_request_id = callback.get("CheckoutRequestID")
+    result_code = callback.get("ResultCode")
+    result_description = callback.get("ResultDesc")
+
+    if (
+        not isinstance(merchant_request_id, str)
+        or not merchant_request_id.strip()
+        or not isinstance(checkout_request_id, str)
+        or not checkout_request_id.strip()
+    ):
+        raise PaymentError("Invalid Safaricom request identifiers.")
+
+    if isinstance(result_code, bool):
+        raise PaymentError("Invalid Safaricom result code.")
+
+    try:
+        result_code = int(result_code)
+    except (TypeError, ValueError):
+        raise PaymentError("Invalid Safaricom result code.")
+
+    if not isinstance(result_description, str):
+        raise PaymentError("Invalid Safaricom result description.")
+
+    result = {
+        "merchant_request_id": merchant_request_id.strip(),
+        "checkout_request_id": checkout_request_id.strip(),
+        "result_code": result_code,
+        "result_description": result_description.strip(),
+    }
+
+    # Failed STK requests may not contain CallbackMetadata.
+    if result_code != 0:
+        return result
+
+    metadata = callback.get("CallbackMetadata")
+
+    if not isinstance(metadata, dict):
+        raise PaymentError("Successful callback is missing metadata.")
+
+    items = metadata.get("Item")
+
+    if not isinstance(items, list):
+        raise PaymentError("Invalid M-Pesa callback metadata.")
+
+    values = {}
+
+    for item in items:
+        if not isinstance(item, dict):
+            raise PaymentError("Invalid M-Pesa metadata item.")
+
+        name = item.get("Name")
+
+        if not isinstance(name, str) or name in values:
+            raise PaymentError("Invalid or duplicate M-Pesa metadata field.")
+
+        values[name] = item.get("Value")
+
+    amount = values.get("Amount")
+    receipt = values.get("MpesaReceiptNumber")
+    transaction_date = values.get("TransactionDate")
+    phone_number = values.get("PhoneNumber")
+
+    if (
+        isinstance(amount, bool)
+        or amount is None
+        or not isinstance(receipt, str)
+        or not receipt.strip()
+        or transaction_date is None
+        or isinstance(transaction_date, bool)
+        or phone_number is None
+        or isinstance(phone_number, bool)
+    ):
+        raise PaymentError("Successful callback contains incomplete metadata.")
+
+    try:
+        amount = Decimal(str(amount))
+    except (InvalidOperation, ValueError):
+        raise PaymentError("Invalid M-Pesa transaction amount.")
+
+    if not amount.is_finite() or amount <= 0:
+        raise PaymentError("Invalid M-Pesa transaction amount.")
+
+    try:
+        transaction_date = datetime.strptime(
+            str(transaction_date),
+            "%Y%m%d%H%M%S",
+        ).replace(tzinfo=ZoneInfo("Africa/Nairobi"))
+    except (TypeError, ValueError):
+        raise PaymentError("Invalid M-Pesa transaction date.")
+
+    return {
+        **result,
+        "amount": amount.quantize(Decimal("0.01")),
+        "receipt": receipt.strip(),
+        "transaction_date": transaction_date,
+        "phone_number": str(phone_number),
+    }
+
+
+#Helper Function
+def _normalize_mpesa_phone(value):
+    """Normalize Kenyan M-Pesa phone numbers to 254XXXXXXXXX."""
+
+    if isinstance(value, bool) or value is None:
+        raise PaymentError("Invalid M-Pesa phone number.")
+
+    phone = str(value).strip()
+
+    if phone.startswith("+"):
+        phone = phone[1:]
+
+    if phone.startswith("0") and len(phone) == 10:
+        phone = "254" + phone[1:]
+
+    if (
+        len(phone) == 12
+        and phone.startswith("254")
+        and phone[3] in {"1", "7"}
+        and phone.isdigit()
+    ):
+        return phone
+
+    raise PaymentError("Invalid M-Pesa phone number.")
+
+
+def process_mpesa_callback(payload):
+    """Process a Safaricom STK Push callback safely."""
+
+    callback = _parse_mpesa_callback(payload)
+
+    payment = db.session.execute(
+        select(Payment).where(
+            Payment.checkout_request_id
+            == callback["checkout_request_id"]
+        )
+    ).scalar_one_or_none()
+
+    if payment is None:
+        raise PaymentError(
+            "No matching M-Pesa payment was found.",
+            404,
+        )
+
+    # Lock the order first, maintaining the order-before-payment
+    # locking convention used by the existing payment service.
+    order = db.session.execute(
+        select(Order)
+        .where(Order.id == payment.order_id)
+        .with_for_update()
+    ).scalar_one_or_none()
+
+    if order is None:
+        raise PaymentError("Associated order was not found.", 404)
+
+    payment = db.session.execute(
+        select(Payment)
+        .where(Payment.id == payment.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+
+    if payment is None:
+        raise PaymentError("Payment was not found.", 404)
+
+    if (
+        payment.checkout_request_id
+        != callback["checkout_request_id"]
+        or payment.merchant_request_id
+        != callback["merchant_request_id"]
+    ):
+        raise PaymentError(
+            "Safaricom request identifiers do not match.",
+            409,
+        )
+
+    # Safely acknowledge an identical duplicate callback.
+    if payment.status in {"SUCCESS", "FAILED"}:
+        if (
+            payment.result_code == str(callback["result_code"])
+            and (
+                callback["result_code"] != 0
+                or payment.mpesa_receipt_number
+                == callback["receipt"]
+            )
+        ):
+            return payment
+
+        raise PaymentError(
+            "Conflicting callback received for a completed payment.",
+            409,
+        )
+
+    if payment.status not in {"PENDING", "PROCESSING"}:
+        raise PaymentError(
+            "Payment is not awaiting callback processing.",
+            409,
+        )
+
+    if callback["result_code"] != 0:
+        payment.status = "FAILED"
+        payment.result_code = str(callback["result_code"])
+        payment.result_description = callback["result_description"]
+
+        order.status = "PAYMENT_FAILED"
+        order.collection_status = "AWAITING_PAYMENT"
+
+        # Release reservations belonging to this failed payment.
+        now = datetime.now(UTC)
+
+        reservations = db.session.execute(
+            select(StockReservation)
+            .where(
+                StockReservation.order_id == order.id,
+                StockReservation.status == "RESERVED",
+            )
+            .with_for_update()
+        ).scalars().all()
+
+        for reservation in reservations:
+            expires_at = reservation.expires_at
+
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=UTC)
+            else:
+                expires_at = expires_at.astimezone(UTC)
+
+            reservation.status = (
+                "EXPIRED"
+                if expires_at <= now
+                else "RELEASED"
+            )
+
+        db.session.commit()
+        return payment
+
+    # Verify the successful transaction details.
+    if callback["amount"] != Decimal(str(payment.amount)):
+        raise PaymentError(
+            "M-Pesa payment amount does not match the order.",
+            409,
+        )
+
+    if (
+        _normalize_mpesa_phone(callback["phone_number"])
+        != _normalize_mpesa_phone(payment.phone_number)
+    ):
+        raise PaymentError(
+            "M-Pesa phone number does not match the payment.",
+            409,
+        )
+
+    payment.status = "SUCCESS"
+    payment.result_code = "0"
+    payment.result_description = callback["result_description"]
+    payment.mpesa_receipt_number = callback["receipt"]
+    payment.transaction_date = callback["transaction_date"]
+
+    order.status = "PAID"
+
+    try:
+        # Fulfilment gets its own savepoint. If stock validation fails,
+        # payment success must still be committed.
+        with db.session.begin_nested():
+            fulfill_paid_order(order.id)
+
+    except FulfillmentError as error:
+        current_app.logger.error(
+            "M-Pesa payment %s succeeded, but order %s "
+            "requires fulfilment reconciliation: %s",
+            payment.id,
+            order.id,
+            error,
+        )
+
+    else:
+        if order.channel == "ONLINE":
+            order.collection_status = "READY_FOR_COLLECTION"
+
+    db.session.commit()
+
+    return payment
 
 
 def _money(value, field_name):

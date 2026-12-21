@@ -1,12 +1,13 @@
 from decimal import Decimal
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy.exc import IntegrityError
 
-from app.extensions import db
+from app.extensions import db, csrf
 from app.services.payment_service import (
     PaymentError,
     initiate_mpesa_payment,
+    process_mpesa_callback,
     record_order_payment,
 )
 from app.utils.authorization import get_current_user, roles_required
@@ -112,3 +113,47 @@ def record_payment(order_id):
         "message": message,
         "data": response_data,
     }), status_code
+
+
+@payments_bp.post("/api/payments/mpesa/callback")
+@csrf.exempt
+def mpesa_callback():
+    if not request.is_json:
+        return jsonify({
+            "ResultCode": 1,
+            "ResultDesc": "Invalid content type.",
+        }), 400
+
+    payload = request.get_json(silent=True)
+
+    if not isinstance(payload, dict):
+        return jsonify({
+            "ResultCode": 1,
+            "ResultDesc": "Invalid callback payload.",
+        }), 400
+
+    try:
+        process_mpesa_callback(payload)
+        db.session.commit()
+
+    except PaymentError as error:
+        db.session.rollback()
+        return jsonify({
+            "ResultCode": 1,
+            "ResultDesc": str(error),
+        }), error.status_code
+
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            "Unexpected error processing M-Pesa callback."
+        )
+        return jsonify({
+            "ResultCode": 1,
+            "ResultDesc": "Callback processing failed.",
+        }), 500
+
+    return jsonify({
+        "ResultCode": 0,
+        "ResultDesc": "Accepted",
+    }), 200
