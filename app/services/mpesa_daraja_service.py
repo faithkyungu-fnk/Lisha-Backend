@@ -310,3 +310,66 @@ def initiate_stk_push(
         access_token,
         client,
     )
+
+
+def query_stk_push_status(checkout_request_id, client=None):
+    """Query Safaricom Daraja for the status of an STK Push request."""
+
+    if not isinstance(checkout_request_id, str) or not checkout_request_id.strip():
+        raise DarajaError("A valid CheckoutRequestID is required.")
+
+    config = _get_daraja_config()
+    timestamp = generate_timestamp()
+    password = generate_stk_password(
+        config["shortcode"],
+        config["passkey"],
+        timestamp,
+    )
+
+    payload = {
+        "BusinessShortCode": config["shortcode"],
+        "Password": password,
+        "Timestamp": timestamp,
+        "CheckoutRequestID": checkout_request_id.strip(),
+    }
+
+    def _send(http_client):
+        access_token = get_access_token(client=http_client)
+        try:
+            response = http_client.post(
+                f"{config['base_url']}/mpesa/stkpushquery/v1/query",
+                json=payload,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json",
+                },
+            )
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Daraja STK status query failed: %s",
+                type(exc).__name__,
+            )
+            raise DarajaError(
+                "Unable to query M-Pesa payment status."
+            ) from exc
+
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise DarajaError(
+                "Safaricom returned an invalid STK status response."
+            ) from exc
+
+        if not isinstance(data, dict):
+            raise DarajaError(
+                "Safaricom returned an invalid STK status response."
+            )
+
+        return data
+
+    if client is None:
+        with httpx.Client(timeout=HTTP_TIMEOUT) as managed_client:
+            return _send(managed_client)
+
+    return _send(client)

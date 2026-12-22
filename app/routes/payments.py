@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from app.extensions import csrf, db
 from app.services.payment_service import (
     PaymentError,
+    get_customer_payment_status,
     initiate_mpesa_payment,
     process_mpesa_callback,
     record_order_payment,
@@ -167,7 +168,10 @@ def customer_initiate_mpesa_payment(order_id):
 
     except PaymentError as error:
         db.session.rollback()
-        return jsonify({"error": str(error)}), error.status_code
+        body = {"error": str(error)}
+        if error.data is not None:
+            body["data"] = error.data
+        return jsonify(body), error.status_code
 
     except IntegrityError:
         db.session.rollback()
@@ -181,6 +185,23 @@ def customer_initiate_mpesa_payment(order_id):
     except Exception:
         db.session.rollback()
         raise
+
+
+@payments_bp.get("/api/orders/<int:order_id>/payments/<int:payment_id>")
+@roles_required("customer")
+def customer_get_payment_status(order_id, payment_id):
+    reconcile = request.args.get("reconcile", "true").strip().lower() != "false"
+    try:
+        payment = get_customer_payment_status(
+            order_id=order_id,
+            payment_id=payment_id,
+            actor=get_current_user(),
+            reconcile=reconcile,
+        )
+        return jsonify({"data": _serialize_payment(payment)}), 200
+    except PaymentError as error:
+        db.session.rollback()
+        return jsonify({"error": str(error)}), error.status_code
 
 
 @payments_bp.post("/api/payments/mpesa/callback")

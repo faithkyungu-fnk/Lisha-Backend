@@ -139,7 +139,7 @@ def test_failed_callback_marks_payment_failed_and_releases_reservation(
     db.session.refresh(setup["order"])
     db.session.refresh(setup["reservation"])
 
-    assert payment.status == "FAILED"
+    assert payment.status == "CANCELLED"
     assert payment.result_code == "1032"
 
     assert setup["order"].status == "PAYMENT_FAILED"
@@ -340,7 +340,7 @@ def test_duplicate_failed_callback_does_not_release_reservation_twice(
     db.session.refresh(setup["reservation"])
 
     assert first_payment.id == second_payment.id
-    assert second_payment.status == "FAILED"
+    assert second_payment.status == "CANCELLED"
     assert second_payment.result_code == "1032"
 
     assert setup["order"].status == "PAYMENT_FAILED"
@@ -373,7 +373,7 @@ def test_conflicting_duplicate_failed_callback_is_rejected(
     db.session.refresh(setup["reservation"])
 
     assert error.value.status_code == 409
-    assert first_payment.status == "FAILED"
+    assert first_payment.status == "CANCELLED"
     assert setup["payment"].result_code == "1032"
     assert setup["reservation"].status == "RELEASED"
 

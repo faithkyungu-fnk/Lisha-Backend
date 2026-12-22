@@ -14,15 +14,17 @@ from app.services.fulfillment_service import (
 from app.services.mpesa_daraja_service import (
     DarajaError,
     initiate_stk_push,
+    query_stk_push_status,
 )
 
 
 class PaymentError(Exception):
     """Raised when a payment cannot be recorded safely."""
 
-    def __init__(self, message, status_code=400):
+    def __init__(self, message, status_code=400, data=None):
         super().__init__(message)
         self.status_code = status_code
+        self.data = data
 
 def _parse_mpesa_callback(payload):
     """Validate and extract the Safaricom STK callback payload."""
@@ -165,6 +167,56 @@ def _normalize_mpesa_phone(value):
     raise PaymentError("Invalid M-Pesa phone number.")
 
 
+def _terminal_status_for_result_code(result_code):
+    if int(result_code) == 1032:
+        return "CANCELLED"
+    if int(result_code) == 1037:
+        return "EXPIRED"
+    return "FAILED"
+
+
+def _release_order_reservations(order):
+    now = datetime.now(UTC)
+
+    reservations = db.session.execute(
+        select(StockReservation)
+        .where(
+            StockReservation.order_id == order.id,
+            StockReservation.status == "RESERVED",
+        )
+        .with_for_update()
+    ).scalars().all()
+
+    for reservation in reservations:
+        expires_at = reservation.expires_at
+
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        else:
+            expires_at = expires_at.astimezone(UTC)
+
+        reservation.status = (
+            "EXPIRED"
+            if expires_at <= now
+            else "RELEASED"
+        )
+
+
+def _payment_summary(payment):
+    return {
+        "id": payment.id,
+        "order_id": payment.order_id,
+        "method": payment.method,
+        "provider": payment.provider,
+        "status": payment.status,
+        "amount": str(Decimal(payment.amount)),
+        "phone_number": payment.phone_number,
+        "mpesa_receipt_number": payment.mpesa_receipt_number,
+        "created_at": payment.created_at.isoformat(),
+        "updated_at": payment.updated_at.isoformat(),
+    }
+
+
 def process_mpesa_callback(payload):
     """Process a Safaricom STK Push callback safely."""
 
@@ -216,7 +268,7 @@ def process_mpesa_callback(payload):
         )
 
     # Safely acknowledge an identical duplicate callback.
-    if payment.status in {"SUCCESS", "FAILED"}:
+    if payment.status in {"SUCCESS", "FAILED", "CANCELLED", "EXPIRED"}:
         if (
             payment.result_code == str(callback["result_code"])
             and (
@@ -239,38 +291,17 @@ def process_mpesa_callback(payload):
         )
 
     if callback["result_code"] != 0:
-        payment.status = "FAILED"
+        payment.status = _terminal_status_for_result_code(
+            callback["result_code"]
+        )
         payment.result_code = str(callback["result_code"])
         payment.result_description = callback["result_description"]
 
         order.status = "PAYMENT_FAILED"
         order.collection_status = "AWAITING_PAYMENT"
 
-        # Release reservations belonging to this failed payment.
-        now = datetime.now(UTC)
-
-        reservations = db.session.execute(
-            select(StockReservation)
-            .where(
-                StockReservation.order_id == order.id,
-                StockReservation.status == "RESERVED",
-            )
-            .with_for_update()
-        ).scalars().all()
-
-        for reservation in reservations:
-            expires_at = reservation.expires_at
-
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=UTC)
-            else:
-                expires_at = expires_at.astimezone(UTC)
-
-            reservation.status = (
-                "EXPIRED"
-                if expires_at <= now
-                else "RELEASED"
-            )
+        # Release reservations belonging to this failed/cancelled/expired payment.
+        _release_order_reservations(order)
 
         db.session.commit()
         return payment
@@ -619,18 +650,6 @@ def record_order_payment(
         )
         return existing, False
 
-    if order.status != "PENDING_PAYMENT":
-        raise PaymentError(
-            "Only orders awaiting payment can receive a new payment.",
-            409,
-        )
-
-    if order.payment_method not in {"UNSELECTED", method}:
-        raise PaymentError(
-            "Payment method does not match the method selected for this order.",
-            409,
-        )
-
     existing_success = db.session.execute(
         select(Payment.id)
         .where(
@@ -643,6 +662,37 @@ def record_order_payment(
     if existing_success is not None:
         raise PaymentError(
             "This order already has a successful payment.",
+            409,
+        )
+
+    active_payment = db.session.execute(
+        select(Payment)
+        .where(
+            Payment.order_id == order.id,
+            Payment.status.in_(("PENDING", "PROCESSING")),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+
+    if active_payment is not None:
+        raise PaymentError(
+            "An active payment attempt is already in progress for this order.",
+            409,
+            data=_payment_summary(active_payment),
+        )
+
+    if order.status == "PAYMENT_FAILED":
+        order.status = "PENDING_PAYMENT"
+
+    if order.status != "PENDING_PAYMENT":
+        raise PaymentError(
+            "Only orders awaiting payment can receive a new payment.",
+            409,
+        )
+
+    if order.payment_method not in {"UNSELECTED", method}:
+        raise PaymentError(
+            "Payment method does not match the method selected for this order.",
             409,
         )
 
@@ -694,3 +744,99 @@ def record_order_payment(
     db.session.flush()
 
     return payment, True
+
+
+def get_customer_payment_status(*, order_id, payment_id, actor, reconcile=True):
+    """Retrieve a customer's payment and optionally confirm status via STK Query."""
+
+    order = db.session.execute(
+        select(Order).where(Order.id == order_id)
+    ).scalar_one_or_none()
+
+    if order is None:
+        raise PaymentError("Order not found.", 404)
+
+    _authorize_payment_actor(order, actor)
+
+    payment = db.session.execute(
+        select(Payment).where(
+            Payment.id == payment_id,
+            Payment.order_id == order.id,
+        )
+    ).scalar_one_or_none()
+
+    if payment is None:
+        raise PaymentError("Payment not found.", 404)
+
+    if (
+        reconcile
+        and payment.method == "MPESA"
+        and payment.status in {"PENDING", "PROCESSING"}
+        and payment.checkout_request_id
+    ):
+        try:
+            query_response = query_stk_push_status(
+                payment.checkout_request_id
+            )
+        except DarajaError:
+            # Timeouts / network failures leave status as PENDING/PROCESSING (unknown).
+            return payment
+
+        raw_code = query_response.get("ResultCode")
+        if raw_code is not None and not isinstance(raw_code, bool):
+            try:
+                result_code = int(raw_code)
+            except (TypeError, ValueError):
+                return payment
+
+            order = db.session.execute(
+                select(Order)
+                .where(Order.id == order_id)
+                .with_for_update()
+            ).scalar_one()
+            payment = db.session.execute(
+                select(Payment)
+                .where(Payment.id == payment_id)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).scalar_one()
+
+            if payment.status not in {"PENDING", "PROCESSING"}:
+                return payment
+
+            result_desc = str(
+                query_response.get("ResultDesc") or ""
+            ).strip()[:255]
+
+            if result_code == 0:
+                payment.status = "SUCCESS"
+                payment.result_code = "0"
+                payment.result_description = result_desc or "Payment confirmed."
+                order.status = "PAID"
+                try:
+                    with db.session.begin_nested():
+                        fulfill_paid_order(order.id)
+                except FulfillmentError as error:
+                    current_app.logger.error(
+                        "M-Pesa payment %s confirmed via query, but order %s "
+                        "requires fulfilment reconciliation: %s",
+                        payment.id,
+                        order.id,
+                        error,
+                    )
+                else:
+                    if order.channel == "ONLINE":
+                        order.collection_status = "READY_FOR_COLLECTION"
+                db.session.commit()
+            else:
+                payment.status = _terminal_status_for_result_code(result_code)
+                payment.result_code = str(result_code)
+                payment.result_description = (
+                    result_desc or "Payment was not completed."
+                )
+                order.status = "PAYMENT_FAILED"
+                order.collection_status = "AWAITING_PAYMENT"
+                _release_order_reservations(order)
+                db.session.commit()
+
+    return payment
