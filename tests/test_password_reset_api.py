@@ -227,3 +227,42 @@ def test_admin_can_trigger_customer_password_reset(app, client):
         headers=_csrf_headers(client),
     )
     assert missing.status_code == 404
+
+
+def test_gmail_smtp_sends_reset_link_to_user_email(app, client, monkeypatch):
+    sent_messages = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=10):
+            self.host = host
+            self.port = port
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, user, password):
+            assert user == "lishaagrovet@gmail.com"
+            assert password == "abcdabcdabcdabcd"
+
+        def send_message(self, msg):
+            sent_messages.append(msg)
+
+    monkeypatch.setattr("app.services.email_service.smtplib.SMTP_SSL", FakeSMTP)
+    app.config["GMAIL_USER"] = "lishaagrovet@gmail.com"
+    app.config["GMAIL_APP_PASSWORD"] = "abcd abcd abcd abcd"
+
+    with app.app_context():
+        _create_user(email="customer-gmail@example.com")
+
+    res = client.post(
+        "/api/auth/forgot-password",
+        json={"email": "customer-gmail@example.com"},
+        headers=_csrf_headers(client),
+    )
+    assert res.status_code == 200
+    assert len(sent_messages) == 1
+    assert sent_messages[0]["To"] == "customer-gmail@example.com"
+    assert "reset-password?token=" in sent_messages[0].get_body(preferencelist=("plain",)).get_content()

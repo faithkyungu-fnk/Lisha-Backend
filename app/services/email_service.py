@@ -1,6 +1,8 @@
 import html
 import logging
 import os
+import smtplib
+from email.message import EmailMessage
 from urllib.parse import urlencode
 
 import httpx
@@ -54,6 +56,32 @@ def send_password_reset_email(*, to_email, full_name, raw_token):
         )
         return
 
+    gmail_user = (
+        current_app.config.get("GMAIL_USER")
+        or os.getenv("GMAIL_USER")
+        or ""
+    ).strip()
+    gmail_app_password = (
+        (
+            current_app.config.get("GMAIL_APP_PASSWORD")
+            or os.getenv("GMAIL_APP_PASSWORD")
+            or ""
+        )
+        .replace(" ", "")
+        .strip()
+    )
+
+    if gmail_user and gmail_app_password:
+        _send_via_gmail(
+            gmail_user=gmail_user,
+            gmail_app_password=gmail_app_password,
+            to_email=to_email,
+            subject=subject,
+            plain_text=plain_text,
+            html_body=html_body,
+        )
+        return
+
     api_key = (
         current_app.config.get("SENDGRID_API_KEY")
         or os.getenv("SENDGRID_API_KEY")
@@ -68,7 +96,8 @@ def send_password_reset_email(*, to_email, full_name, raw_token):
     if not api_key:
         if current_app.config.get("TESTING") or current_app.debug:
             logger.warning(
-                "SENDGRID_API_KEY not configured; skipping email send in dev/test."
+                "Neither GMAIL_USER/GMAIL_APP_PASSWORD nor SENDGRID_API_KEY "
+                "is configured; skipping email send in dev/test."
             )
             return
         raise EmailDeliveryError("Email delivery is not configured.")
@@ -99,4 +128,29 @@ def send_password_reset_email(*, to_email, full_name, raw_token):
         raise
     except Exception as exc:
         logger.warning("SendGrid delivery failed: %s", type(exc).__name__)
+        raise EmailDeliveryError("Could not send password reset email.") from exc
+
+
+def _send_via_gmail(
+    *,
+    gmail_user,
+    gmail_app_password,
+    to_email,
+    subject,
+    plain_text,
+    html_body,
+):
+    message = EmailMessage()
+    message["Subject"] = subject
+    message["From"] = f"Lisha Agrovita Agrovet <{gmail_user}>"
+    message["To"] = to_email
+    message.set_content(plain_text)
+    message.add_alternative(html_body, subtype="html")
+
+    try:
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=10) as smtp:
+            smtp.login(gmail_user, gmail_app_password)
+            smtp.send_message(message)
+    except Exception as exc:
+        logger.warning("Gmail SMTP delivery failed: %s", type(exc).__name__)
         raise EmailDeliveryError("Could not send password reset email.") from exc

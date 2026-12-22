@@ -44,6 +44,8 @@ class Config:
         "SENDGRID_FROM_EMAIL",
         "noreply@lishaagrovet.com",
     )
+    GMAIL_USER = os.getenv("GMAIL_USER", "")
+    GMAIL_APP_PASSWORD = os.getenv("GMAIL_APP_PASSWORD", "")
 
     # Safaricom Daraja (M-Pesa)
     MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT", "sandbox").strip().lower()
