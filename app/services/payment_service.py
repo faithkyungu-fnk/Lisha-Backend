@@ -149,12 +149,13 @@ def _normalize_mpesa_phone(value):
     if isinstance(value, bool) or value is None:
         raise PaymentError("Invalid M-Pesa phone number.")
 
-    phone = str(value).strip()
-
+    phone = "".join(ch for ch in str(value).strip() if ch.isdigit() or ch == "+")
     phone = phone.removeprefix("+")
 
     if phone.startswith("0") and len(phone) == 10:
         phone = "254" + phone[1:]
+    elif len(phone) == 9 and phone[0] in {"1", "7"}:
+        phone = "254" + phone
 
     if (
         len(phone) == 12
@@ -394,10 +395,10 @@ def _validate_phone(value):
 
     phone = value.strip()
 
-    if not phone or len(phone) > 20:
+    if not phone or len(phone) > 25:
         raise PaymentError("A valid M-Pesa phone number is required.")
 
-    return phone
+    return _normalize_mpesa_phone(phone)
 
 
 def _authorize_payment_actor(order, actor):

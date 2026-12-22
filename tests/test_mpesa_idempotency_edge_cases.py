@@ -278,3 +278,32 @@ def test_already_paid_order_rejects_new_payment(app, client, monkeypatch):
         headers={**_csrf_headers(client), "Idempotency-Key": "new-paid-key-000000002"},
     )
     assert res.status_code == 409
+
+
+def test_local_07_and_01_numbers_normalize_to_254_for_stk_push(app, client, monkeypatch):
+    app.config["MPESA_CALLBACK_URL"] = "https://lisha-backend.vercel.app/api/payments/mpesa/callback"
+    stk_calls = []
+
+    def fake_stk(**kwargs):
+        stk_calls.append(kwargs)
+        return {
+            "MerchantRequestID": "MR-LOCAL-1",
+            "CheckoutRequestID": "CR-LOCAL-1",
+        }
+
+    monkeypatch.setattr(payment_service, "initiate_stk_push", fake_stk)
+
+    with app.app_context():
+        _, order = _setup_customer_and_order(app.app_context())
+        order_id = order.id
+
+    assert _login(client, "farmer-mpesa@example.com", "StrongPassword123!").status_code == 200
+
+    res = client.post(
+        f"/api/orders/{order_id}/payments/mpesa",
+        json={"phone_number": "0746 761 041"},
+        headers={**_csrf_headers(client), "Idempotency-Key": "local-phone-key-000001"},
+    )
+    assert res.status_code == 201
+    assert stk_calls[0]["phone_number"] == "254746761041"
+    assert res.get_json()["data"]["phone_number"] == "254746761041"
