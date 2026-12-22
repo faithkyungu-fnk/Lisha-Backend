@@ -41,6 +41,21 @@ def _serialize_payment(payment):
     }
 
 
+def _active_payment_for_order(order_id):
+    from sqlalchemy import select
+
+    from app.models import Payment
+
+    return db.session.execute(
+        select(Payment)
+        .where(
+            Payment.order_id == order_id,
+            Payment.status.in_(("PENDING", "PROCESSING")),
+        )
+        .limit(1)
+    ).scalar_one_or_none()
+
+
 @payments_bp.post("/api/orders/<int:order_id>/payments")
 @roles_required("staff", "admin")
 def record_payment(order_id):
@@ -175,12 +190,18 @@ def customer_initiate_mpesa_payment(order_id):
 
     except IntegrityError:
         db.session.rollback()
-        return jsonify({
+        active = _active_payment_for_order(order_id)
+        body = {
             "error": (
-                "A conflicting payment request was detected. "
+                "An active payment attempt is already in progress for this order."
+                if active is not None
+                else "A conflicting payment request was detected. "
                 "Retry using the original Idempotency-Key."
             )
-        }), 409
+        }
+        if active is not None:
+            body["data"] = _serialize_payment(active)
+        return jsonify(body), 409
 
     except Exception:
         db.session.rollback()
