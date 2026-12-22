@@ -3,9 +3,8 @@ import logging
 import os
 from urllib.parse import urlencode
 
+import httpx
 from flask import current_app
-from sendgrid import SendGridAPIClient
-from sendgrid.helpers.mail import Mail
 
 logger = logging.getLogger(__name__)
 
@@ -74,21 +73,27 @@ def send_password_reset_email(*, to_email, full_name, raw_token):
             return
         raise EmailDeliveryError("Email delivery is not configured.")
 
-    message = Mail(
-        from_email=from_email,
-        to_emails=to_email,
-        subject=subject,
-        plain_text_content=plain_text,
-        html_content=html_body,
-    )
-
     try:
-        client = SendGridAPIClient(api_key)
-        response = client.send(message)
-        status_code = getattr(response, "status_code", 0)
-        if not 200 <= status_code < 300:
+        response = httpx.post(
+            "https://api.sendgrid.com/v3/mail/send",
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "personalizations": [{"to": [{"email": to_email}]}],
+                "from": {"email": from_email},
+                "subject": subject,
+                "content": [
+                    {"type": "text/plain", "value": plain_text},
+                    {"type": "text/html", "value": html_body},
+                ],
+            },
+            timeout=10.0,
+        )
+        if not 200 <= response.status_code < 300:
             raise EmailDeliveryError(
-                f"SendGrid rejected the email with status {status_code}."
+                f"SendGrid rejected the email with status {response.status_code}."
             )
     except EmailDeliveryError:
         raise
