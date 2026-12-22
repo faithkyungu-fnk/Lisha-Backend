@@ -10,6 +10,11 @@ from app.services.auth_service import (
     create_customer,
     serialize_user,
 )
+from app.services.password_reset_service import (
+    PasswordResetError,
+    request_password_reset,
+    reset_password_with_token,
+)
 from app.services.rate_limiter import enforce_rate_limit
 from app.utils.phone import normalize_phone_number
 
@@ -193,3 +198,59 @@ def current_user():
         return jsonify({"error": "Authentication required."}), 401
 
     return jsonify({"data": serialize_user(user)}), 200
+
+
+@auth_bp.post("/forgot-password")
+def forgot_password():
+    rate_limit_response = enforce_rate_limit("password_reset")
+
+    if rate_limit_response is not None:
+        return rate_limit_response
+
+    payload = _json_object()
+
+    if payload is None:
+        return jsonify({"error": "A valid JSON object is required."}), 400
+
+    email = payload.get("email")
+
+    if (
+        not isinstance(email, str)
+        or not email.strip()
+        or len(email.strip()) > 254
+        or not EMAIL_PATTERN.fullmatch(email.strip().lower())
+    ):
+        return jsonify({"error": "A valid email address is required."}), 400
+
+    request_password_reset(email.strip().lower())
+
+    # Always return the same generic response to prevent account enumeration.
+    return jsonify({
+        "message": (
+            "If an account with that email exists, "
+            "a password reset link has been sent."
+        )
+    }), 200
+
+
+@auth_bp.post("/reset-password")
+def reset_password():
+    rate_limit_response = enforce_rate_limit("password_reset")
+
+    if rate_limit_response is not None:
+        return rate_limit_response
+
+    payload = _json_object()
+
+    if payload is None:
+        return jsonify({"error": "A valid JSON object is required."}), 400
+
+    token = payload.get("token")
+    password = payload.get("password")
+
+    try:
+        reset_password_with_token(token, password)
+    except PasswordResetError as exc:
+        return jsonify({"error": exc.status_code and str(exc)}), exc.status_code
+
+    return jsonify({"message": "Password updated successfully."}), 200

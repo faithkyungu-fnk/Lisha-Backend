@@ -21,6 +21,11 @@ from app.services.admin_customers_service import (
     list_admin_customers,
     update_admin_customer_status,
 )
+from app.services.email_service import EmailDeliveryError
+from app.services.password_reset_service import (
+    PasswordResetError,
+    admin_trigger_customer_password_reset,
+)
 from app.services.admin_inventory_service import (
     create_admin_stock_movement,
     get_admin_inventory,
@@ -710,4 +715,19 @@ def admin_update_customer_status(customer_id):
     return jsonify({
         "message": "Customer status updated.",
         "data": customer,
+    }), 200
+
+
+@admin_bp.post("/customers/<int:customer_id>/reset-password")
+@roles_required("admin")
+def admin_reset_customer_password(customer_id):
+    try:
+        customer = admin_trigger_customer_password_reset(customer_id)
+    except PasswordResetError as exc:
+        return jsonify({"error": str(exc)}), exc.status_code
+    except EmailDeliveryError as exc:
+        return jsonify({"error": str(exc)}), 502
+
+    return jsonify({
+        "message": f"Password reset link sent to {customer.email}.",
     }), 200

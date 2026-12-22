@@ -5,6 +5,7 @@ from app.models.inventory_cost import (
     InventoryCostLayer,
 )
 from app.models.order import Order, OrderItem, Payment
+from app.models.password_reset_token import PasswordResetToken
 from app.models.product import Product
 from app.models.product_variant import ProductVariant
 from app.models.server_session import ServerSession
@@ -20,6 +21,7 @@ __all__ = [
     "InventoryCostLayer",
     "Order",
     "OrderItem",
+    "PasswordResetToken",
     "Payment",
     "Product",
     "ProductVariant",

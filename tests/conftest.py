@@ -19,6 +19,7 @@ class FakeRateLimiter:
     def __init__(self):
         self.login = object()
         self.registration = object()
+        self.password_reset = object()
         self.calls = []
         self.result = None
         self.error = None

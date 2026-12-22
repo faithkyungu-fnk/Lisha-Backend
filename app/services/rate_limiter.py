@@ -21,6 +21,9 @@ LOGIN_WINDOW_SECONDS = 60
 REGISTRATION_LIMIT = 3
 REGISTRATION_WINDOW_SECONDS = 3600
 
+PASSWORD_RESET_LIMIT = 5
+PASSWORD_RESET_WINDOW_SECONDS = 900
+
 MAX_MEMORY_RATE_LIMIT_ENTRIES = 10_000
 
 
@@ -56,6 +59,12 @@ class InMemoryRateLimiter:
             "registration",
             REGISTRATION_LIMIT,
             REGISTRATION_WINDOW_SECONDS,
+        )
+
+        self.password_reset = MemoryPolicy(
+            "password_reset",
+            PASSWORD_RESET_LIMIT,
+            PASSWORD_RESET_WINDOW_SECONDS,
         )
 
         self.max_entries = max_entries
@@ -121,6 +130,16 @@ class UpstashRateLimiter:
                 unit="s",
             ),
             prefix="lisha:auth:registration",
+        )
+
+        self.password_reset = Ratelimit(
+            redis=client,
+            limiter=FixedWindow(
+                max_requests=PASSWORD_RESET_LIMIT,
+                window=PASSWORD_RESET_WINDOW_SECONDS,
+                unit="s",
+            ),
+            prefix="lisha:auth:password_reset",
         )
 
     def check(self, policy, identifier):
@@ -229,7 +248,7 @@ def get_client_identifier():
 
 
 def enforce_rate_limit(policy_name):
-    if policy_name not in {"login", "registration"}:
+    if policy_name not in {"login", "registration", "password_reset"}:
         raise ValueError("Unknown rate-limit policy.")
 
     limiter = current_app.extensions.get("rate_limiter")

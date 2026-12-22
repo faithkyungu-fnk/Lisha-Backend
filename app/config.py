@@ -34,6 +34,16 @@ class Config:
 
     CORS_ORIGINS = _get_origins()
 
+    FRONTEND_URL = os.getenv(
+        "FRONTEND_URL",
+        "https://lisha-frontend.vercel.app",
+    )
+    SENDGRID_API_KEY = os.getenv("SENDGRID_API_KEY", "")
+    SENDGRID_FROM_EMAIL = os.getenv(
+        "SENDGRID_FROM_EMAIL",
+        "noreply@lishaagrovet.com",
+    )
+
     # Safaricom Daraja (M-Pesa)
     MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT", "sandbox").strip().lower()
     MPESA_CONSUMER_KEY = os.getenv("MPESA_CONSUMER_KEY")
