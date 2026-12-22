@@ -1,5 +1,5 @@
 from app.extensions import db
-from app.models import TrainingResource, User
+from app.models import User
 
 PASSWORD = "SecureTestPassword123!"
 

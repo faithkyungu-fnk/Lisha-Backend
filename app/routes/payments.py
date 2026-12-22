@@ -3,7 +3,7 @@ from decimal import Decimal
 from flask import Blueprint, current_app, jsonify, request
 from sqlalchemy.exc import IntegrityError
 
-from app.extensions import db, csrf
+from app.extensions import csrf, db
 from app.services.payment_service import (
     PaymentError,
     initiate_mpesa_payment,

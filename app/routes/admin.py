@@ -21,11 +21,6 @@ from app.services.admin_customers_service import (
     list_admin_customers,
     update_admin_customer_status,
 )
-from app.services.email_service import EmailDeliveryError
-from app.services.password_reset_service import (
-    PasswordResetError,
-    admin_trigger_customer_password_reset,
-)
 from app.services.admin_inventory_service import (
     create_admin_stock_movement,
     get_admin_inventory,
@@ -46,6 +41,11 @@ from app.services.admin_users_service import (
     create_admin_staff,
     list_admin_staff,
     update_admin_staff,
+)
+from app.services.email_service import EmailDeliveryError
+from app.services.password_reset_service import (
+    PasswordResetError,
+    admin_trigger_customer_password_reset,
 )
 from app.utils.authorization import roles_required
 

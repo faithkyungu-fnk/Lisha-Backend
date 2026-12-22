@@ -20,3 +20,8 @@ dependencies = [
 
 [tool.vercel]
 entrypoint = "run:app"
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    "ignore:datetime\\.datetime\\.utcnow\\(\\) is deprecated:DeprecationWarning:flask_session\\..*",
+]

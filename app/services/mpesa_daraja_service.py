@@ -4,8 +4,8 @@ import re
 import threading
 import time
 from datetime import datetime
-from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 from flask import current_app

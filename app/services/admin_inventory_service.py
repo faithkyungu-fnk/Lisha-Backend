@@ -112,7 +112,7 @@ def _movement_data(movement, source_layer=None, allocations=None):
     allocations = allocations or []
 
     allocated_quantity = sum(
-        (item.quantity for item in allocations), Decimal("0")
+        (item.quantity for item in allocations), Decimal(0)
     )
     valued_quantity = sum(
         (
@@ -120,7 +120,7 @@ def _movement_data(movement, source_layer=None, allocations=None):
             for item in allocations
             if item.unit_cost is not None and item.total_cost is not None
         ),
-        Decimal("0"),
+        Decimal(0),
     )
     known_total_cost = sum(
         (
@@ -128,7 +128,7 @@ def _movement_data(movement, source_layer=None, allocations=None):
             for item in allocations
             if item.total_cost is not None
         ),
-        Decimal("0"),
+        Decimal(0),
     )
 
     expected_quantity = abs(movement.quantity_change)

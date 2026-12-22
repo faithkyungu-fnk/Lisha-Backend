@@ -1,5 +1,6 @@
 import os
 from datetime import timedelta
+from typing import ClassVar
 
 
 def _get_bool(name, default=False):
@@ -52,7 +53,7 @@ class Config:
     MPESA_SHORTCODE = os.getenv("MPESA_SHORTCODE")
     MPESA_CALLBACK_URL = os.getenv("MPESA_CALLBACK_URL")
 
-    MPESA_BASE_URLS = {
+    MPESA_BASE_URLS: ClassVar[dict[str, str]] = {
         "sandbox": "https://sandbox.safaricom.co.ke",
         "production": "https://api.safaricom.co.ke",
     }

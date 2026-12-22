@@ -1,6 +1,5 @@
-from decimal import Decimal, InvalidOperation
-
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
 
 from flask import current_app
@@ -12,7 +11,6 @@ from app.services.fulfillment_service import (
     FulfillmentError,
     fulfill_paid_order,
 )
-
 from app.services.mpesa_daraja_service import (
     DarajaError,
     initiate_stk_push,
@@ -151,8 +149,7 @@ def _normalize_mpesa_phone(value):
 
     phone = str(value).strip()
 
-    if phone.startswith("+"):
-        phone = phone[1:]
+    phone = phone.removeprefix("+")
 
     if phone.startswith("0") and len(phone) == 10:
         phone = "254" + phone[1:]

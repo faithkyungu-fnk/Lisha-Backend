@@ -260,9 +260,8 @@ def test_oauth_timeout_becomes_daraja_error(daraja_config):
 def test_incomplete_configuration_raises_error(app):
     app.config["MPESA_CONSUMER_KEY"] = None
 
-    with app.app_context():
-        with pytest.raises(daraja.DarajaError):
-            daraja.get_access_token(client=FakeHTTPClient([]))
+    with app.app_context(), pytest.raises(daraja.DarajaError):
+        daraja.get_access_token(client=FakeHTTPClient([]))
 
 
 def test_stk_push_rejection_becomes_daraja_error(daraja_config):
