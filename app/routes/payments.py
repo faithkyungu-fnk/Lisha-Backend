@@ -92,16 +92,25 @@ def record_payment(order_id):
 
     except PaymentError as error:
         db.session.rollback()
-        return jsonify({"error": str(error)}), error.status_code
+        body = {"error": str(error)}
+        if error.data is not None:
+            body["data"] = error.data
+        return jsonify(body), error.status_code
 
     except IntegrityError:
         db.session.rollback()
-        return jsonify({
+        active = _active_payment_for_order(order_id)
+        body = {
             "error": (
-                "A conflicting payment request was detected. "
+                "An active payment attempt is already in progress for this order."
+                if active is not None
+                else "A conflicting payment request was detected. "
                 "Retry using the original Idempotency-Key."
             )
-        }), 409
+        }
+        if active is not None:
+            body["data"] = _serialize_payment(active)
+        return jsonify(body), 409
 
     except Exception:
         db.session.rollback()
