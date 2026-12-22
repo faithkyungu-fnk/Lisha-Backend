@@ -209,7 +209,7 @@ def customer_initiate_mpesa_payment(order_id):
 
 
 @payments_bp.get("/api/orders/<int:order_id>/payments/<int:payment_id>")
-@roles_required("customer")
+@roles_required("customer", "staff", "admin")
 def customer_get_payment_status(order_id, payment_id):
     reconcile = request.args.get("reconcile", "true").strip().lower() != "false"
     try:
